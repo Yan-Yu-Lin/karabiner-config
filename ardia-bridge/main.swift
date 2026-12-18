@@ -73,48 +73,75 @@ private func isResult(_ row: CGRect, under field: CGRect) -> Bool {
         abs(row.midX - field.midX) < field.width * 0.15 && (24...54).contains(row.height)
 }
 
-private func target(_ field: AXUIElement, _ panel: Panel, _ number: Int) -> AXUIElement? {
-    guard let parent = element(field, "AXParent") else { return nil }
-    var rows = [AXUIElement]()
-    var bounds: CGRect
-    if panel == .command {
-        let lists = children(parent).filter { role($0) == "AXList" }
-        guard lists.count == 1, let list = lists.first, let box = frame(list) else { return nil }
-        rows = children(list)
-        bounds = box
-    } else {
-        guard let fieldRect = frame(field), let win = element(field, "AXWindow"), let windowBox = frame(win) else { return nil }
-        bounds = windowBox
-        var budget = 128
-        func gather(_ el: AXUIElement, depth: Int, clip: CGRect) {
-            guard budget > 0, depth < 7 else { return }
-            budget -= 1
-            let r = role(el)
-            switch r {
-            case "AXGroup", "AXScrollArea", "AXList", "AXWindow":
-                let viewport = (r == "AXScrollArea" || r == "AXList") ? clip.intersection(frame(el) ?? clip) : clip
-                for child in children(el) where budget > 0 { gather(child, depth: depth + 1, clip: viewport) }
-            case "AXButton", "AXRow", "AXRadioButton":
-                if let box = frame(el), isResult(box, under: fieldRect), clip.contains(CGPoint(x: box.midX, y: box.midY)) { rows.append(el) }
-            default: break
+private func canPress(_ el: AXUIElement) -> Bool {
+    var actions: CFArray?
+    return AXUIElementCopyActionNames(el, &actions) == .success &&
+        (actions as? [String])?.contains(kAXPressAction as String) == true
+}
+
+// AXWindow is optional on AccessKit text inputs. Follow the parents already
+// validated by nativePanel, and resolve rows within the closest panel first.
+private func searchResult(_ field: AXUIElement, _ number: Int) -> AXUIElement? {
+    guard let input = frame(field) else { print("tabs: field has no bounds"); return nil }
+    var root = field
+    var branch = [AXUIElement]()
+    for _ in 0..<16 {
+        guard let parent = element(root, "AXParent") else { break }
+        branch.append(parent)
+        root = parent
+        if role(root) == "AXWindow" { break }
+    }
+    guard role(root) == "AXWindow", let window = frame(root) else { print("tabs: no window bounds"); return nil }
+    var rows = [(element: AXUIElement, box: CGRect)]()
+    var roles = [String:Int]()
+    var visited = Set<AXUIElement>()
+    var clipped = false
+    func collect(_ el: AXUIElement, _ clip: CGRect, _ depth: Int) {
+        guard visited.insert(el).inserted else { return }
+        guard depth <= 12, visited.count <= 300 else { clipped = true; return }
+        let r = role(el)
+        roles[r, default: 0] += 1
+        if ["AXWebArea", "AXToolbar", "AXTextField", "AXSearchField", "AXMenuBar", "AXStaticText", "AXScrollBar"].contains(r) { return }
+        let box = frame(el)
+        if let box, isResult(box, under: input), clip.contains(CGPoint(x: box.midX, y: box.midY)), canPress(el) {
+            // A row may be an AXGroup, rather than an AXButton. Do not count
+            // nested buttons twice or treat a heading as an actionable row.
+            rows.append((el, box))
+            return
+        }
+        let container = ["AXList", "AXScrollArea", "AXTable", "AXOutline"].contains(r)
+        let viewport = container ? clip.intersection(box ?? clip) : clip
+        guard !viewport.isEmpty else { return }
+        if container {
+            for key in ["AXVisibleRows", "AXRows", "AXVisibleChildren"] {
+                guard let items = attr(el, key) as? [AXUIElement], !items.isEmpty else { continue }
+                for item in items where !clipped { collect(item, viewport, depth + 1) }
+                return
             }
         }
-        var root = parent
-        for _ in 0..<5 {
-            gather(root, depth: 0, clip: bounds)
-            if !rows.isEmpty || role(root) == "AXWindow" { break }
-            guard let next = element(root, "AXParent") else { break }
-            root = next
-        }
-        guard budget > 0 else { return nil }
+        for child in children(el) where !clipped { collect(child, viewport, depth + 1) }
     }
+    for parent in branch {
+        collect(parent, window, 0)
+        if !rows.isEmpty || clipped { break }
+    }
+    guard !clipped, let i = rowIndex(number, window, rows.map(\.box)) else {
+        let summary = roles.keys.sorted().map { "\($0):\(roles[$0]!)" }.joined(separator: ",")
+        print("tabs: requested=\(number) pressable=\(rows.count) truncated=\(clipped) roles=\(summary)")
+        return nil
+    }
+    return rows[i].element
+}
+
+private func target(_ field: AXUIElement, _ panel: Panel, _ number: Int) -> AXUIElement? {
+    if panel == .tabs { return searchResult(field, number) }
+    guard let parent = element(field, "AXParent") else { return nil }
+    let lists = children(parent).filter { role($0) == "AXList" }
+    guard lists.count == 1, let list = lists.first, let box = frame(list) else { return nil }
+    let rows = children(list)
     let frames = rows.compactMap(frame)
-    guard frames.count == rows.count, let index = rowIndex(number, bounds, frames) else { return nil }
-    let row = rows[index]
-    var names: CFArray?
-    guard AXUIElementCopyActionNames(row, &names) == .success,
-          (names as? [String])?.contains("AXPress") == true else { return nil }
-    return row
+    guard frames.count == rows.count, let index = rowIndex(number, box, frames), canPress(rows[index]) else { return nil }
+    return rows[index]
 }
 
 private final class Bridge {
@@ -294,6 +321,12 @@ if CommandLine.arguments.contains("--test-rows") {
         precondition(rowIndex(n, panelBounds, tabRows) == n-1)
     }
     // Start at row 3's top, not the center of row 2 (which is still selectable).
+    let scrolled = CGRect(x: 65, y: 172, width: 560, height: 216)
+    precondition(rowIndex(1, scrolled, tabRows) == 2)
+    precondition(rowIndex(6, scrolled, tabRows) == 7)
+    precondition(rowIndex(7, scrolled, tabRows) == nil)
+    precondition(rowIndex(2, panelBounds, [tabRows[0], tabRows[2], tabRows[1]]) == 2)
+    precondition(rowIndex(3, panelBounds, Array(tabRows.prefix(2))) == nil)
     precondition(!isResult(CGRect(x: 70, y: 90, width: 548, height: 16), under: field))
     precondition(!isResult(CGRect(x: 0, y: 100, width: 150, height: 36), under: field))
     precondition(Panel(rawValue: "Search Tabs") == .tabs && Panel(rawValue: "Search or enter address") == .command)
