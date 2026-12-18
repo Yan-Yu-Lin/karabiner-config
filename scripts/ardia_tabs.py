@@ -1,0 +1,304 @@
+#!/usr/bin/python3
+"""Plan Ardia sidebar actions. CLI is read-only unless --apply is specified."""
+import argparse
+from collections import Counter, defaultdict
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from urllib.parse import urlsplit
+
+CLI = Path.home() / '.local/bin/ardia'
+STATE = Path.home() / 'Library/Application Support/KarabinerScripts/Ardia'
+SECTIONS = ('pinned', 'tabs')
+PROFILE = {'next': 'nextProfile', 'prev': 'previousProfile'}
+MODES = {'group': '網站', 'smart': '專案', 'ai': '主題'}
+
+
+class Stop(Exception):
+    pass
+
+
+def ardia(*args, ops=None):
+    proc = subprocess.run([CLI, *args, '--json'], timeout=12, capture_output=True,
+                          input=json.dumps(ops).encode() if ops else None,
+                          env=dict(os.environ, ARDIA_TELEMETRY='0'))
+    if proc.returncode:
+        raise Stop('Ardia 拒絕操作或連線中斷，請先確認側欄狀態。' if ops else '請確認 Ardia 正在執行且已開放 CLI。')
+    result = json.loads(proc.stdout) if proc.stdout.strip() else {}
+    if isinstance(result, dict) and result.get('ok') is False:
+        raise Stop('部分操作未完成，請先確認側欄狀態。')
+    return result
+
+
+def current():
+    windows = [w for w in ardia('tabs')['windows'] if w.get('focused')]
+    if len(windows) != 1 or windows[0].get('kind') != 'normal':
+        raise Stop('請先選取一般 Ardia 視窗。')
+    w = windows[0]
+    space = next((s for s in w['spaces'] if s['shown'] and s['profile'] == w['profile']), None)
+    if space is None:
+        raise Stop('找不到目前的 Space。')
+    return [w['id'], w['profile']], space
+
+
+def layout(space):
+    # Persist only ids and hierarchy, never titles, search terms or URLs.
+    def node(entry):
+        return [entry['type'], entry['id'], [node(x) for x in entry.get('items', [])]]
+    return {k: [node(x) for x in space[k]] for k in SECTIONS}
+
+
+def site(tab):
+    try:
+        return urlsplit(tab['url']).netloc.lower().removeprefix('www.')
+    except ValueError:
+        return ''
+
+
+def movable(entry):
+    if entry.get('split') or entry.get('sharedFolder') or entry.get('sharedFolderId'):
+        return False
+    if entry['type'] == 'group':
+        return all(movable(x) for x in entry.get('items', []))
+    return entry['type'] == 'tab'
+
+
+def loose(space):
+    return [x for x in space['tabs'] if x['type'] == 'tab' and movable(x)
+            and not x.get('group') and not x.get('pinned') and x.get('url')]
+
+
+def signature(space):
+    # Sleep, mute and other transient state do not invalidate a plan.
+    return (space.get('activeTab'), [(t['id'], t['url'], t.get('title')) for t in loose(space)])
+
+
+def place(order, touched):
+    """Place movable runs around untouched anchors. Never move an anchor itself."""
+    ops = []
+    previous = None
+    for i, (kind, key, _) in enumerate(order):
+        if key in touched:
+            pos = None
+            if previous:
+                pos = {'after': previous}
+            else:
+                anchor = next((x[1] for x in order[i+1:] if x[1] not in touched), None)
+                if anchor:
+                    pos = {'before': anchor}
+            if pos:
+                if kind == 'group':
+                    ops.append(dict(op='group.move', group=key, **pos))
+                else:
+                    ops.append(dict(op='tab.move', tabs=[key], **pos))
+        previous = key
+    return ops
+
+
+def arrange(order, touched):
+    # A homogeneous section can be arranged in one move, in the supplied order.
+    if len(order) > 1 and all(x[0] == 'tab' and x[1] in touched for x in order):
+        return [{'op': 'tab.move', 'tabs': [x[1] for x in order[1:]], 'after': order[0][1]}]
+    return place(order, touched)
+
+
+def sorted_order(space, tabs):
+    # Stable, like sort-arc-tabs.py: do not alphabetize titles within a site.
+    order = layout(space)['tabs']
+    ids = {t['id'] for t in tabs}
+    by_id = {x[1]: x for x in order}
+    sequence = iter(sorted(tabs, key=site))
+    return [by_id[next(sequence)['id']] if x[1] in ids else x for x in order]
+
+
+def clusters(tabs, mode):
+    if mode != 'group':
+        from ardia_topics import groups
+        return groups(tabs, mode)
+    buckets = defaultdict(list)
+    for t in tabs:
+        host = site(t)
+        if host:
+            buckets[host].append(t['id'])
+    return [(host, ids) for host, ids in buckets.items() if len(ids) > 1]
+
+
+def pin_ops(section, ids, pin):
+    ops = []
+    rows = [k for kind, k, _ in section if kind == 'tab' and k in ids]
+    if rows:
+        ops.append({'op': 'tab.pin', 'tabs': rows, 'as': 'row'} if pin else
+                   {'op': 'tab.unpin', 'tabs': rows})
+    for kind, key, _ in section:
+        if kind == 'group' and key in ids:
+            ops.append({'op': 'group.move', 'group': key, 'pinned': pin})
+    return ops
+
+
+def plan(action, space):
+    tabs = loose(space)
+    ops, touched = [], set()
+    if action == 'sort':
+        order = sorted_order(space, tabs)
+        touched = {t['id'] for t in tabs}
+        if order != layout(space)['tabs']:
+            ops = arrange(order, touched)
+        msg = f'依網域排序 {len(tabs)} 頁' if ops else '分頁已排好'
+    elif action in MODES:
+        eligible = {t['id'] for t in tabs}
+        for label, ids in clusters(tabs, action):
+            if len(ids) < 2 or len(ids) != len(set(ids)) or not set(ids) <= eligible - touched:
+                raise Stop('分類結果有誤，未變更分頁。')
+            touched.update(ids)
+            ops.append({'op': 'group.create', 'name': ' '.join(label.split())[:60],
+                        'tabs': ids, 'pinned': False, 'collapsed': space.get('activeTab') not in ids})
+        msg = f'{MODES[action]}分類：{len(touched)} 頁，{len(ops)} 組' if ops else '沒有可合併的同類分頁'
+    elif action in ('pin', 'unpin'):
+        pin = action == 'pin'
+        src = 'tabs' if pin else 'pinned'
+        touched = {x['id'] for x in space[src] if movable(x)}
+        ops = pin_ops(layout(space)[src], touched, pin)
+        msg = ('釘選' if pin else '取消釘選') + f' {len(touched)} 個項目（不含 Top Apps）'
+    elif action == 'duplicates':
+        counts = Counter(t['url'] for t in tabs)
+        msg = f'未分組分頁：{sum(v > 1 for v in counts.values())} 組相同網址，多出 {sum(counts.values())-len(counts)} 頁。未關閉。'
+    else:
+        raise Stop('不支援的指令')
+    return ops, touched, msg
+
+
+def restore(record, now):
+    if record['after'] != now:
+        raise Stop('側欄結構已變，為避免弄亂新分頁，未還原。')
+    action, original = record['action'], record['before']
+    ids = set(record['ids'])
+    src = 'pinned' if action == 'unpin' else 'tabs'
+    ops = []
+    if action in MODES:
+        old = {x[1] for x in original['tabs']}
+        for kind, key, items in now['tabs']:
+            if kind == 'group' and key not in old and items and all(x[1] in ids for x in items):
+                ops.append({'op': 'group.ungroup', 'group': key})
+        if not ops:
+            raise Stop('找不到原本建立的群組，未還原。')
+    elif action in ('pin', 'unpin'):
+        ops = pin_ops(original[src], ids, action == 'unpin')
+    return ops + arrange(original[src], ids)
+
+
+def save(file, history):
+    tmp = file.with_suffix('.tmp')
+    tmp.write_text(json.dumps(history[-12:]))
+    tmp.replace(file)
+
+
+def execute(action, apply):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return _execute(action, apply)
+
+
+def fold_ops(space):
+    def groups(items):
+        for item in items:
+            if item['type'] == 'group':
+                yield item
+                yield from groups(item['items'])
+    entries = [g for section in SECTIONS for g in groups(space[section])]
+    # Mixed state -> expand everything first so no hidden descendants remain.
+    collapse = not any(g['collapsed'] for g in entries)
+    return [{'op': 'group.update', 'group': g['id'], 'collapsed': collapse}
+            for g in entries if g['collapsed'] != collapse]
+
+
+def _execute(action, apply):
+    scope, space = current()
+    if action == 'fold':
+        ops = fold_ops(space)
+        if not ops:
+            return '目前沒有群組'
+        msg = ('收合' if ops[0]['collapsed'] else '展開') + f' {len(ops)} 個群組'
+        if not apply:
+            return '預覽：' + msg
+        if len(ops) > 500:
+            raise Stop('群組超過單次操作上限，未變更。')
+        ardia('apply', ops=ops)
+        return msg
+    if action in PROFILE:
+        if apply:
+            ardia('run', PROFILE[action], '--window', scope[0])
+        return '' if apply else PROFILE[action]
+    key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:24]
+    file = STATE / (key + '.json')
+    history = json.loads(file.read_text()) if file.exists() else []
+    before = layout(space)
+    if action == 'undo':
+        if not history:
+            raise Stop('這個 Space 沒有上一筆整理紀錄。')
+        record = history[-1]
+        ops = restore(record, before)
+        msg = '還原上次整理'
+    else:
+        ops, touched, msg = plan(action, space)
+    if not ops or not apply:
+        return msg if apply else f'預覽：{msg}（{len(ops)} 個操作）'
+    if len(ops) > 500:
+        raise Stop('超過 Ardia 單次 500 個操作的限制，未變更。')
+    # Stay on the same profile and reject changes while classifying titles.
+    check_scope, check_space = current()
+    if check_scope != scope or layout(check_space) != before or signature(check_space) != signature(space):
+        raise Stop('分頁剛有變動，請重試。')
+    # Persist the recovery point before the first browser mutation, including
+    # when a batch is interrupted or the user switches windows during apply.
+    pending = file.with_suffix('.pending')
+    save(pending, [dict(action=action, before=before)])
+    ardia('apply', ops=ops)
+    new_scope, updated = current()
+    if new_scope != scope:
+        raise Stop('Space 已切換，請檢查原視窗。')
+    after = layout(updated)
+    if action == 'undo':
+        if after != record['before']:
+            raise Stop('側欄與原順序不符，請檢查。')
+        history.pop()
+    elif after != before:
+        history.append(dict(action=action, before=before, after=after, ids=sorted(touched)))
+    else:
+        raise Stop('瀏覽器未變更側欄。')
+    save(file, history)
+    pending.unlink()
+    return msg
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['sort', *MODES, 'pin', 'unpin', 'undo', 'duplicates', 'fold', *PROFILE])
+    parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--notify', action='store_true')
+    args = parser.parse_args()
+    os.umask(0o077)
+    rc = 0
+    try:
+        msg = execute(args.action, args.apply)
+    except BlockingIOError:
+        return 1
+    except Stop as exc:
+        msg, rc = str(exc), 1
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        msg, rc = f'操作中斷：{type(exc).__name__}，請確認側欄。', 1
+    if msg:
+        print(msg, file=sys.stderr if rc else sys.stdout)
+        if args.notify:
+            subprocess.run(['/usr/bin/osascript', '-e', 'on run argv', '-e',
+                            'display notification (item 1 of argv) with title "Ardia"',
+                            '-e', 'end run', msg])
+    return rc
+
+
+if __name__ == '__main__':
+    sys.exit(main())

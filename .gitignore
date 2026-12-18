@@ -1,1 +1,4 @@
 .DS_Store
+/scripts/ardia-topics
+/scripts/__pycache__/
+/ardia-bridge/build/

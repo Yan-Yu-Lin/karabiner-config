@@ -36,6 +36,7 @@
                 ;; Add more game bundle IDs here as needed.
                 :games     ["^com\\.grizzlygames\\.thronefall$"]
                 :arc       ["^company\\.thebrowser\\.Browser$"]
+                :ardia     ["^com\\.ardia\\.browser$"]
                 :raycast   ["^com\\.raycast\\.macos$"]
                 :ghostty   ["^com\\.mitchellh\\.ghostty$"]
                 ;; Also matches any cmux Smooth fork build: .smooth, .smoothnext, ...
@@ -323,6 +324,37 @@
                  [:s [:kb "arc-sort-tabs"]   [:arc ["caps-mode" 1]]]
                  ;; Cmd+\ toggle: expand/collapse pinned tabs via daemon
                  [:!Cbackslash [:kb "arc-toggle-pinned"] [:arc]]]}
+
+        ;; ===== Per-app: Ardia Browser =====
+        {:des "Ardia - toggle pinned section / fold all folders"
+         :rules [[:!Cbackslash {:shell "ARDIA_TELEMETRY=0 /Users/linyanyu/.local/bin/ardia run togglePinnedFold" :repeat false} [:ardia]]
+                 [:!CSbackslash {:shell "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py fold --apply --notify" :repeat false} [:ardia]]]}
+
+        ;; ArdiaBridge arms this layer only while the native command field has focus.
+        {:des "Ardia - open visible command bar result with left Cmd+1 through Cmd+9"
+         :rules [[:!C1 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.1" :repeat false} [:ardia ["ardia-command-bar" 1]]]
+                 [:!C2 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.2" :repeat false} [:ardia ["ardia-command-bar" 1]]]
+                 [:!C3 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.3" :repeat false} [:ardia ["ardia-command-bar" 1]]]
+                 [:!C4 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.4" :repeat false} [:ardia ["ardia-command-bar" 1]]]
+                 [:!C5 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.5" :repeat false} [:ardia ["ardia-command-bar" 1]]]
+                 [:!C6 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.6" :repeat false} [:ardia ["ardia-command-bar" 1]]]
+                 [:!C7 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.7" :repeat false} [:ardia ["ardia-command-bar" 1]]]
+                 [:!C8 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.8" :repeat false} [:ardia ["ardia-command-bar" 1]]]
+                 [:!C9 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.9" :repeat false} [:ardia ["ardia-command-bar" 1]]]]}
+
+        {:des "Ardia - Caps tab actions"
+         :rules [[:s {:shell "echo 'ardia-sort' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [{:key :g :modi {:mandatory [:shift]}}
+                  {:shell "echo 'ardia-smart' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [:g {:shell "echo 'ardia-group' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [:a {:shell "echo 'ardia-ai' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [{:key :p :modi {:mandatory [:shift]}}
+                  {:shell "echo 'ardia-unpin' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [:p {:shell "echo 'ardia-pin' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [:u {:shell "echo 'ardia-undo' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [:j {:shell "echo 'ardia-next' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [:k {:shell "echo 'ardia-prev' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [:d {:shell "echo 'ardia-duplicates' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]]}
 
         ;; ===== Per-app: Ghostty + tmux =====
         {:des "Ghostty - caps+hjkl tmux panes, caps+f zoom, caps+v/s split, caps+x kill"

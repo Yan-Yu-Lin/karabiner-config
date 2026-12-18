@@ -36,6 +36,50 @@
                     ]
                 ]
             },
+            "com.ardia.browser": {
+                "extra": [
+                    [
+                        "S",
+                        "sort tabs"
+                    ],
+                    [
+                        "G",
+                        "group tabs"
+                    ],
+                    [
+                        "⇧ G",
+                        "smart group"
+                    ],
+                    [
+                        "A",
+                        "AI group"
+                    ],
+                    [
+                        "P",
+                        "pin"
+                    ],
+                    [
+                        "⇧ P",
+                        "unpin"
+                    ],
+                    [
+                        "U",
+                        "undo"
+                    ],
+                    [
+                        "J",
+                        "next"
+                    ],
+                    [
+                        "K",
+                        "previous"
+                    ],
+                    [
+                        "D",
+                        "report duplicates"
+                    ]
+                ]
+            },
             "com.cmuxterm.app": {
                 "extra": [
                     [
