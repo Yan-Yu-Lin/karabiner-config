@@ -376,8 +376,16 @@ def restore(record):
         src = 'pinned' if action == 'unpin' else 'tabs'
         ops = pin_ops(original[src], ids, action == 'unpin')
     elif action == 'ungroup':
-        made = {}  # index in record['groups'] -> index of the op that recreates it
+        def ids_in(nodes):
+            for kind, key, items in nodes:
+                yield key
+                yield from ids_in(items)
+        still = set(ids_in(now['tabs']))  # folders a partial ungroup left in place
+        made = {}  # index in record['groups'] -> parent reference for its children
         for i, g in enumerate(record['groups']):
+            if g['id'] in still:
+                made[i] = g['id']  # still there: rebuild children into it, not a copy
+                continue
             if not g['tabs']:
                 made[i] = made.get(g['parent'])  # nothing to hold: children go one level up
                 continue
@@ -388,10 +396,28 @@ def restore(record):
                     op[field] = g[field]
             parent = made.get(g['parent']) if g['parent'] is not None else None
             if parent is not None:
-                op['parent'] = f'${parent}'
-            made[i] = len(ops)
+                op['parent'] = parent
+            made[i] = f'${len(ops)}'
             ops.append(op)
     return ops
+
+
+def lcs(a, b):
+    """Keys of a longest common subsequence of two key lists (they stay put)."""
+    n, m = len(a), len(b)
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            dp[i][j] = dp[i + 1][j + 1] + 1 if a[i] == b[j] else max(dp[i + 1][j], dp[i][j + 1])
+    keep, i, j = set(), 0, 0
+    while i < n and j < m:
+        if a[i] == b[j]:
+            keep.add(a[i]); i += 1; j += 1
+        elif dp[i + 1][j] >= dp[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return keep
 
 
 def save(file, history):
@@ -459,6 +485,10 @@ def _execute(action, apply, started=None):
         reorder = record['action'] != 'ungroup'  # rebuilt folders get new ids; order stays
         msg = {'ungroup': '還原剛剛解散的資料夾'}.get(
             record['action'], '還原剛剛的分類' if record['action'] in MODES else '還原上次整理')
+        if record['action'] == 'ungroup':
+            empty = sum(1 for g in record['groups'] if not g['tabs'])
+            if empty:
+                msg += f'（{empty} 個沒有直屬分頁的資料夾無法重建）'
     else:
         if action == 'ai' and apply and started:
             started()  # only now: not when busy, not when this press is an undo
@@ -474,28 +504,38 @@ def _execute(action, apply, started=None):
     check = space_for(scope)
     if layout(check) != before or signature(check, action) != signature(space, action):
         raise Stop('分頁剛有變動，請重試。')
-    undone = False
+    undone = ok = False
     try:
         if ops:
             ardia('apply', ops=ops)
         if reorder:
-            now = layout(space_for(scope))
+            now_space = space_for(scope)
+            now = layout(now_space)
             src = 'pinned' if record['action'] == 'unpin' else 'tabs'
-            # Put the whole section back in its old order, not only the tabs we touched:
-            # Ardia may shift neighbours (e.g. a folder) when tabs enter or leave folders.
-            everything = touched | {x[1] for x in record['before'][src]}
-            more = arrange(record['before'][src], everything, now[src][-1] if now[src] else None)
+            target = record['before'][src]
+            # Move whatever is out of place, not only the tabs we touched: Ardia may shift
+            # neighbours (e.g. a folder) when tabs enter or leave folders. What sits in the
+            # longest common subsequence of now and target is already in order and stays.
+            out_of_place = {x[1] for x in target} - lcs([x[1] for x in now[src]], [x[1] for x in target])
+            fixed = {x['id'] for x in now_space[src] if not movable(x)}  # Split View, shared
+            if out_of_place & fixed:
+                raise Stop('分割畫面或共用資料夾的位置變了，無法完全還原，請手動調整。')
+            more = arrange(target, out_of_place, now[src][-1] if now[src] else None)
+            if len(more) > 500:
+                raise Stop('還原需要的移動超過 Ardia 單次上限，請手動調整。')
             if more:
                 ardia('apply', ops=more)
+        ok = True
     finally:
         # Always record what really happened, even after a partial failure, so it can be undone.
         try:
             after = layout(space_for(scope))
-        except Stop:
+        except Exception:  # never let a read failure hide the real error or skip saving
             after = None
         if after is not None:
             if action == 'undo':
-                if record['action'] == 'ungroup' or after == record['before']:
+                # Rebuilt folders get new ids, so ungroup can't compare layouts: trust apply.
+                if (record['action'] == 'ungroup' and ok) or after == record['before']:
                     history.pop()
                     undone = True
                 elif after != before:

@@ -388,7 +388,10 @@ def run(action, apply, rename, tabs=False, started=None):
             rec['after'] = after
             history.append(rec)
             write_json(hist_file, history[-12:])
-    msg = f'Rex：{len(groups)} 組' + (f'，改名 {len(labels)} 個' if rename and labels else '') + '（再按一次還原）'
+    if after == before:
+        msg = 'Rex：已經排好了'
+    else:
+        msg = f'Rex：{len(groups)} 組' + (f'，改名 {len(labels)} 個' if rename and labels else '') + '（再按一次還原）'
     if not tabs:
         return msg, None
 
@@ -397,6 +400,8 @@ def run(action, apply, rename, tabs=False, started=None):
             lines = misfiled_lines(sessions, llm_misfiled(sessions))
         except Exception as exc:
             return f'分頁檢查失敗（整理已完成）：{type(exc).__name__}'
+        if after is not None and safe_state() != after:
+            return None  # the sidebar changed meanwhile (e.g. undone): the report would be stale
         return ('放錯 session 的分頁：\n' + '\n'.join(lines)) if lines else '沒有放錯 session 的分頁'
     return msg, followup
 
@@ -431,9 +436,10 @@ def main():
         notify(msg.splitlines()[0])
     if followup:  # the lock is free again: an undo press now works
         extra = followup()
-        print(extra)
-        if args.notify:
-            notify(extra)
+        if extra:
+            print(extra)
+            if args.notify:
+                notify(extra)
     return rc
 
 
