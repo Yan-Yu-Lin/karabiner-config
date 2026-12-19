@@ -221,7 +221,8 @@ def fold_ops(space):
             if item['type'] == 'group':
                 yield item
                 yield from groups(item['items'])
-    entries = [g for section in SECTIONS for g in groups(space[section])]
+    # Only folders in the normal tab list; Cmd+Shift+\ folds the pinned section.
+    entries = list(groups(space['tabs']))
     # Mixed state -> expand everything first so no hidden descendants remain.
     collapse = not any(g['collapsed'] for g in entries)
     return [{'op': 'group.update', 'group': g['id'], 'collapsed': collapse}
@@ -233,7 +234,7 @@ def _execute(action, apply):
     if action == 'fold':
         ops = fold_ops(space)
         if not ops:
-            return '目前沒有群組'
+            return '一般分頁區沒有資料夾'
         msg = ('收合' if ops[0]['collapsed'] else '展開') + f' {len(ops)} 個群組'
         if not apply:
             return '預覽：' + msg
@@ -249,12 +250,16 @@ def _execute(action, apply):
     file = STATE / (key + '.json')
     history = json.loads(file.read_text()) if file.exists() else []
     before = layout(space)
+    # Pressing the same grouping key again right after it ran = ungroup (undo).
+    if (action in MODES and history and history[-1]['action'] == action
+            and history[-1]['after'] == before):
+        action = 'undo'
     if action == 'undo':
         if not history:
             raise Stop('這個 Space 沒有上一筆整理紀錄。')
         record = history[-1]
         ops = restore(record, before)
-        msg = '還原上次整理'
+        msg = '解散剛剛的分組' if record['action'] in MODES else '還原上次整理'
     else:
         ops, touched, msg = plan(action, space)
     if not ops or not apply:
@@ -307,6 +312,8 @@ def main():
         msg, rc = str(exc), 1
     except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
         msg, rc = f'操作中斷：{type(exc).__name__}，請確認側欄。', 1
+    if args.action == 'fold' and rc == 0:
+        args.notify = False  # a fold toggle is visible by itself
     if msg:
         print(msg, file=sys.stderr if rc else sys.stdout)
         if args.notify:

@@ -326,9 +326,9 @@
                  [:!Cbackslash [:kb "arc-toggle-pinned"] [:arc]]]}
 
         ;; ===== Per-app: Ardia Browser =====
-        {:des "Ardia - toggle pinned section / fold all folders"
-         :rules [[:!Cbackslash {:shell "ARDIA_TELEMETRY=0 /Users/linyanyu/.local/bin/ardia run togglePinnedFold" :repeat false} [:ardia]]
-                 [:!CSbackslash {:shell "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py fold --apply --notify" :repeat false} [:ardia]]]}
+        {:des "Ardia - Cmd+\\ fold/unfold normal-tab folders, Cmd+Shift+\\ collapse pinned section"
+         :rules [[:!Cbackslash {:shell "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py fold --apply --notify" :repeat false} [:ardia]]
+                 [:!CSbackslash {:shell "ARDIA_TELEMETRY=0 /Users/linyanyu/.local/bin/ardia run togglePinnedFold" :repeat false} [:ardia]]]}
 
         ;; ArdiaBridge arms this layer only while the native command field has focus.
         {:des "Ardia - open visible command bar result with left Cmd+1 through Cmd+9"
