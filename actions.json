@@ -11,6 +11,7 @@
   "ardia-pin": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py pin --apply --notify"},
   "ardia-unpin": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py unpin --apply --notify"},
   "ardia-undo": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py undo --apply --notify"},
+  "ardia-ungroup": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py ungroup --apply --notify"},
   "ardia-next": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py next --apply --notify"},
   "ardia-prev": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py prev --apply --notify"},
   "ardia-duplicates": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py duplicates --apply --notify"},

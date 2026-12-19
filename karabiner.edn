@@ -351,6 +351,7 @@
                  [{:key :p :modi {:mandatory [:shift]}}
                   {:shell "echo 'ardia-unpin' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
                  [:p {:shell "echo 'ardia-pin' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
+                 [:!Su {:shell "echo 'ardia-ungroup' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
                  [:u {:shell "echo 'ardia-undo' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
                  [:j {:shell "ARDIA_TELEMETRY=0 /Users/linyanyu/.local/bin/ardia run nextProfile" :repeat false} [:ardia ["caps-mode" 1]]]
                  [:k {:shell "ARDIA_TELEMETRY=0 /Users/linyanyu/.local/bin/ardia run previousProfile" :repeat false} [:ardia ["caps-mode" 1]]]

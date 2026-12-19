@@ -288,6 +288,21 @@ def _execute(action, apply):
             raise Stop('群組超過單次操作上限，未變更。')
         ardia('apply', ops=ops)
         return msg
+    if action == 'ungroup':
+        # Every folder in the normal tab list, nested ones included; pinned untouched.
+        def walk(items):
+            for item in items:
+                if item['type'] == 'group':
+                    yield item
+                    yield from walk(item['items'])
+        found = list(walk(space['tabs']))
+        if not found:
+            return '一般分頁區沒有資料夾'
+        msg = f'解散全部 {len(found)} 個資料夾'
+        if not apply:
+            return '預覽：' + msg
+        ardia('apply', ops=[{'op': 'group.ungroup', 'group': g['id']} for g in found])
+        return msg
     if action in PROFILE:
         if apply:
             ardia('run', PROFILE[action], '--window', scope[0])
@@ -344,7 +359,7 @@ def _execute(action, apply):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['sort', *MODES, 'pin', 'unpin', 'undo', 'duplicates', 'fold', *PROFILE])
+    parser.add_argument('action', choices=['sort', *MODES, 'pin', 'unpin', 'undo', 'duplicates', 'fold', 'ungroup', *PROFILE])
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--notify', action='store_true')
     args = parser.parse_args()
