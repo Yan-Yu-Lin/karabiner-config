@@ -26,11 +26,25 @@ def ardia(*args, ops=None):
     proc = subprocess.run([CLI, *args, '--json'], timeout=12, capture_output=True,
                           input=json.dumps(ops).encode() if ops else None,
                           env=dict(os.environ, ARDIA_TELEMETRY='0'))
-    if proc.returncode:
-        raise Stop('Ardia 拒絕操作或連線中斷，請先確認側欄狀態。' if ops else '請確認 Ardia 正在執行且已開放 CLI。')
-    result = json.loads(proc.stdout) if proc.stdout.strip() else {}
-    if isinstance(result, dict) and result.get('ok') is False:
-        raise Stop('部分操作未完成，請先確認側欄狀態。')
+    try:
+        result = json.loads(proc.stdout) if proc.stdout.strip() else {}
+    except ValueError:
+        if not proc.returncode:
+            raise
+        result = {}
+    if proc.returncode or (isinstance(result, dict) and result.get('ok') is False):
+        if not ops:
+            raise Stop('請確認 Ardia 正在執行且已開放 CLI。')
+        error = result.get('error') if isinstance(result, dict) else None
+        if isinstance(error, dict) and isinstance(error.get('index'), int):
+            index = error['index']
+            if 0 <= index < len(ops):
+                op = ops[index]['op']
+                detail = str(error.get('message'))
+                misplaced = "isn't after" in detail or "isn't before" in detail
+                reason = '移動後位置不符' if misplaced else '未完成'
+                raise Stop(f'第 {index + 1} 步 {op} {reason}，側欄可能已部分變更。')
+        raise Stop(f'Ardia apply 未完成（exit {proc.returncode}），請確認側欄。')
     return result
 
 
@@ -77,8 +91,8 @@ def signature(space):
     return (space.get('activeTab'), [(t['id'], t['url'], t.get('title')) for t in loose(space)])
 
 
-def place(order, touched):
-    """Place movable runs around untouched anchors. Never move an anchor itself."""
+def arrange(order, touched):
+    """Chain single-item moves in one apply; multi-tab moves can retain old order."""
     ops = []
     previous = None
     for i, (kind, key, _) in enumerate(order):
@@ -97,13 +111,6 @@ def place(order, touched):
                     ops.append(dict(op='tab.move', tabs=[key], **pos))
         previous = key
     return ops
-
-
-def arrange(order, touched):
-    # A homogeneous section can be arranged in one move, in the supplied order.
-    if len(order) > 1 and all(x[0] == 'tab' and x[1] in touched for x in order):
-        return [{'op': 'tab.move', 'tabs': [x[1] for x in order[1:]], 'after': order[0][1]}]
-    return place(order, touched)
 
 
 def sorted_order(space, tabs):
@@ -256,6 +263,8 @@ def _execute(action, apply):
     # Persist the recovery point before the first browser mutation, including
     # when a batch is interrupted or the user switches windows during apply.
     pending = file.with_suffix('.pending')
+    if pending.exists():
+        pending.replace(file.with_suffix('.previous-pending'))
     save(pending, [dict(action=action, before=before)])
     ardia('apply', ops=ops)
     new_scope, updated = current()
@@ -271,6 +280,8 @@ def _execute(action, apply):
     else:
         raise Stop('瀏覽器未變更側欄。')
     save(file, history)
+    if action == 'sort' and after != dict(before, tabs=sorted_order(space, loose(space))):
+        raise Stop('排序結果與預期不同，已保留還原紀錄。')
     pending.unlink()
     return msg
 
