@@ -128,7 +128,10 @@ def sorted_order(space, tabs):
 
 PROXY = 'http://127.0.0.1:8317/v1/chat/completions'
 PROXY_CONFIG = Path.home() / '.cli-proxy-api/config.yaml'
-LLM_MODEL = 'gpt-6-luna'
+# gpt-6-luna-fast = luna with service_tier priority (alias in ~/.cli-proxy-api/config.yaml).
+# 60-tab bench 2026-12-20: default 10s 60/60, fast 6.8s 60/60, fast+low 3.1s 59/60.
+LLM_MODEL = 'gpt-6-luna-fast'
+LLM_EXTRA = {'reasoning_effort': 'low'}
 
 
 def llm_groups(tabs):
@@ -149,7 +152,7 @@ def llm_groups(tabs):
         "Group names: 1-3 words, Traditional Chinese if the tabs are mostly Chinese, else English. "
         'Reply only JSON: {"groups":[{"name":"...","tabs":[0,1]}]}\n\n' + lines)
     body = json.dumps({'model': LLM_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
-                       'response_format': {'type': 'json_object'}}).encode()
+                       'response_format': {'type': 'json_object'}, **LLM_EXTRA}).encode()
     req = urllib.request.Request(PROXY, body, {'Authorization': f'Bearer {key}',
                                                'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=45) as resp:
