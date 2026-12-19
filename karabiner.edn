@@ -394,8 +394,8 @@
         ;; so they only fire in context. Without these rules, the key passes through
         ;; and Raycast catches it.
         {:des "Hyper gates - block shortcuts outside target app"
-         :rules [;; Hyper+A → Raycast Arc search: swallow when NOT in Arc
-                 [:!CTOa :vk_none [:!arc :!raycast]]]}
+         :rules [;; Hyper+A → Raycast Ardia "Search Tabs and History": swallow when NOT in Ardia
+                 [:!CTOa :vk_none [:!ardia :!raycast]]]}
 
         ;; ===== Hyper + O/U: instant macOS Space switch (migrated from BTT) =====
         ;; spacenav posts a synthetic max-velocity DockSwipe gesture (same private

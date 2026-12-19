@@ -152,9 +152,9 @@ Hyper shortcuts are configured **in the target app** (e.g., Raycast extension ho
 To restrict a hyper shortcut to specific apps, use the **app-gating pattern**: swallow the key everywhere except the target app, so the target app's native hotkey listener catches it.
 
 ```clojure
-;; Block Hyper+A everywhere EXCEPT Arc and Raycast
+;; Block Hyper+A everywhere EXCEPT Ardia and Raycast
 ;; :!arc = frontmost_application_unless (negated condition)
-[:!CTOa :vk_none [:!arc :!raycast]]
+[:!CTOa :vk_none [:!ardia :!raycast]]
 ```
 
 When adding a new app-gated hyper shortcut:

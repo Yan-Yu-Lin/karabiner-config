@@ -91,25 +91,29 @@ def signature(space):
     return (space.get('activeTab'), [(t['id'], t['url'], t.get('title')) for t in loose(space)])
 
 
-def arrange(order, touched):
-    """Chain single-item moves in one apply; multi-tab moves can retain old order."""
+def move_op(item, **pos):
+    kind, key = item[0], item[1]
+    if kind == 'group':
+        return dict(op='group.move', group=key, **pos)
+    return dict(op='tab.move', tabs=[key], **pos)
+
+
+def arrange(order, touched, last=None):
+    """Chain single-item moves in one apply; multi-tab moves can retain old order.
+
+    Ardia (CLI 0.9.0) refuses "after <the section's last item>", so only use
+    "before": walk from the end and put each item before its successor. If the
+    new last item is one we move, first swap it behind the current last item.
+    """
+    if not order:
+        return []
     ops = []
-    previous = None
-    for i, (kind, key, _) in enumerate(order):
-        if key in touched:
-            pos = None
-            if previous:
-                pos = {'after': previous}
-            else:
-                anchor = next((x[1] for x in order[i+1:] if x[1] not in touched), None)
-                if anchor:
-                    pos = {'before': anchor}
-            if pos:
-                if kind == 'group':
-                    ops.append(dict(op='group.move', group=key, **pos))
-                else:
-                    ops.append(dict(op='tab.move', tabs=[key], **pos))
-        previous = key
+    tail = order[-1]
+    if tail[1] in touched and last and last[1] != tail[1]:
+        ops += [move_op(tail, before=last[1]), move_op(last, before=tail[1])]
+    for i in range(len(order) - 2, -1, -1):
+        if order[i][1] in touched or order[i + 1][1] in touched:
+            ops.append(move_op(order[i], before=order[i + 1][1]))
     return ops
 
 
@@ -153,7 +157,8 @@ def plan(action, space):
         order = sorted_order(space, tabs)
         touched = {t['id'] for t in tabs}
         if order != layout(space)['tabs']:
-            ops = arrange(order, touched)
+            current_tabs = layout(space)['tabs']
+            ops = arrange(order, touched, current_tabs[-1] if current_tabs else None)
         msg = f'依網域排序 {len(tabs)} 頁' if ops else '分頁已排好'
     elif action in MODES:
         eligible = {t['id'] for t in tabs}
@@ -194,7 +199,7 @@ def restore(record, now):
             raise Stop('找不到原本建立的群組，未還原。')
     elif action in ('pin', 'unpin'):
         ops = pin_ops(original[src], ids, action == 'unpin')
-    return ops + arrange(original[src], ids)
+    return ops + arrange(original[src], ids, now[src][-1] if now[src] else None)
 
 
 def save(file, history):
