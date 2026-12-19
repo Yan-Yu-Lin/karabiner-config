@@ -86,9 +86,17 @@ def loose(space):
             and not x.get('group') and not x.get('pinned') and x.get('url')]
 
 
-def signature(space):
-    # Sleep, mute and other transient state do not invalidate a plan.
-    return (space.get('activeTab'), [(t['id'], t['url'], t.get('title')) for t in loose(space)])
+def signature(space, action):
+    """What, besides layout(), must not change between planning and applying.
+
+    Grouping only needs the structure (layout() is compared separately): titles of
+    tabs that are still loading and clicking another tab during the LLM call must
+    not abort it. Sorting is by URL, so a URL that changed (redirect) would make the
+    planned order stale.
+    """
+    if action == 'sort':
+        return [(t['id'], t['url']) for t in loose(space)]
+    return None
 
 
 def move_op(item, **pos):
@@ -134,7 +142,20 @@ LLM_MODEL = 'gpt-6-luna-fast'
 LLM_EXTRA = {'reasoning_effort': 'low'}
 
 
-def llm_groups(tabs):
+def folders(space):
+    """Top-level folders in the normal tab list, with a few titles as context."""
+    def titles(items):
+        for x in items:
+            if x['type'] == 'tab':
+                yield ' '.join((x.get('title') or '').split())[:60]
+            else:
+                yield from titles(x.get('items', []))
+    return [{'id': g['id'], 'icon': g.get('icon') or '', 'name': g.get('name') or g.get('label') or '',
+             'titles': [t for t in titles(g['items']) if t][:4]}
+            for g in space['tabs'] if g['type'] == 'group']
+
+
+def llm_groups(tabs, existing=()):
     """Ask gpt-6-luna through the local CLIProxyAPI to group tabs by subject.
 
     Sends titles and hostnames (not full URLs). Returns [(name, [ids])]; raises on
@@ -152,15 +173,32 @@ def llm_groups(tabs):
         "Group names: short, in Traditional Chinese as used in Taiwan (繁體中文, never Simplified); "
         "keep proper nouns like Rust or Minecraft in English. "
         "Give each group one fitting emoji as its icon. "
-        'Reply only JSON: {"groups":[{"name":"...","icon":"🦀","tabs":[0,1]}]}\n\n' + lines)
+        + ("Existing folders are listed first (E0, E1...). Put a tab into an existing folder when it "
+           'fits that folder\'s subject ("add"); only make new groups for subjects no folder covers. '
+           if existing else '')
+        + 'Reply only JSON: {' + ('"add":[{"folder":"E0","tabs":[3]}],' if existing else '')
+        + '"groups":[{"name":"...","icon":"🦀","tabs":[0,1]}]}\n\n'
+        + ''.join(f"E{i}: {f['icon']} {f['name']} — e.g. {'; '.join(f['titles'])}\n"
+                  for i, f in enumerate(existing))
+        + ('\nLoose tabs:\n' if existing else '') + lines)
     body = json.dumps({'model': LLM_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
                        'response_format': {'type': 'json_object'}, **LLM_EXTRA}).encode()
     req = urllib.request.Request(PROXY, body, {'Authorization': f'Bearer {key}',
                                                'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=45) as resp:
         reply = json.load(resp)['choices'][0]['message']['content']
-    used, result = set(), []
-    for g in json.loads(reply)['groups']:
+    data = json.loads(reply)
+    used, result, adds = set(), [], []
+    for a in data.get('add') or []:
+        m = re.fullmatch(r'E?(\d+)', str(a.get('folder', '')).strip())
+        if not m or int(m.group(1)) >= len(existing):
+            continue
+        idx = [i for i in dict.fromkeys(a.get('tabs') or [])
+               if isinstance(i, int) and 0 <= i < len(tabs) and i not in used]
+        if idx:
+            used.update(idx)
+            adds.append((existing[int(m.group(1))]['id'], [tabs[i]['id'] for i in idx]))
+    for g in data.get('groups') or []:
         idx = [i for i in dict.fromkeys(g['tabs'])
                if isinstance(i, int) and 0 <= i < len(tabs) and i not in used]
         if len(idx) >= 2:
@@ -170,15 +208,10 @@ def llm_groups(tabs):
             if not icon or len(icon) > 8 or any(c.isascii() for c in icon):
                 icon = None
             result.append((str(g['name']), [tabs[i]['id'] for i in idx], icon))
-    return result
+    return result, adds
 
 
 def clusters(tabs, mode):
-    if mode == 'ai':
-        try:
-            return llm_groups(tabs)
-        except Exception as exc:  # proxy down, auth expired, bad JSON...
-            print(f'LLM 分類失敗，改用本機：{type(exc).__name__}', file=sys.stderr)
     if mode != 'group':
         from ardia_topics import groups
         return groups(tabs, mode)
@@ -214,7 +247,25 @@ def plan(action, space):
         msg = f'依網域排序 {len(tabs)} 頁' if ops else '分頁已排好'
     elif action in MODES:
         eligible = {t['id'] for t in tabs}
-        for label, ids, *icon in clusters(tabs, action):
+        existing = folders(space)
+        adds = []
+        if not tabs or (len(tabs) < 2 and not (action == 'ai' and existing)):
+            new = []  # nothing to sort: don't spend seconds asking the model
+        elif action == 'ai':
+            try:
+                new, adds = llm_groups(tabs, existing)
+            except Exception as exc:  # proxy down, auth expired, bad JSON...
+                print(f'LLM 分類失敗，改用本機：{type(exc).__name__}', file=sys.stderr)
+                new = clusters(tabs, action)
+        else:
+            new = clusters(tabs, action)
+        for gid, ids in adds:
+            if not set(ids) <= eligible - touched:
+                raise Stop('分類結果有誤，未變更分頁。')
+            touched.update(ids)
+            ops.append({'op': 'tab.move', 'tabs': ids, 'group': gid})
+        added = len(touched)
+        for label, ids, *icon in new:
             if len(ids) < 2 or len(ids) != len(set(ids)) or not set(ids) <= eligible - touched:
                 raise Stop('分類結果有誤，未變更分頁。')
             touched.update(ids)
@@ -222,7 +273,12 @@ def plan(action, space):
                         'tabs': ids, 'pinned': False, 'collapsed': space.get('activeTab') not in ids})
             if icon and icon[0]:
                 ops[-1]['icon'] = icon[0]
-        msg = f'{MODES[action]}分類：{len(touched)} 頁，{len(ops)} 組' if ops else '沒有可合併的同類分頁'
+        made = len(ops) - len(adds)
+        parts = ([f'新建 {made} 組（{len(touched) - added} 頁）'] if made else []) + \
+                ([f'{added} 頁放進現有資料夾'] if added else [])
+        msg = (f'{MODES[action]}分類：' + '，'.join(parts) if ops else
+               '看起來已經分類好了' if existing and not tabs else
+               '沒有可歸類的分頁' if existing else '沒有可合併的同類分頁')
     elif action in ('pin', 'unpin'):
         pin = action == 'pin'
         src = 'tabs' if pin else 'pinned'
@@ -249,6 +305,10 @@ def restore(record, now):
         for kind, key, items in now['tabs']:
             if kind == 'group' and key not in old and items and all(x[1] in ids for x in items):
                 ops.append({'op': 'group.ungroup', 'group': key})
+            elif kind == 'group' and key in old:
+                moved = [x[1] for x in items if x[1] in ids]  # added to an existing folder
+                if moved:
+                    ops.append({'op': 'tab.move', 'tabs': moved, 'group': None})
         if not ops:
             raise Stop('找不到原本建立的群組，未還原。')
     elif action in ('pin', 'unpin'):
@@ -328,7 +388,7 @@ def _execute(action, apply):
             raise Stop('這個 Space 沒有上一筆整理紀錄。')
         record = history[-1]
         ops = restore(record, before)
-        msg = '解散剛剛的分組' if record['action'] in MODES else '還原上次整理'
+        msg = '還原剛剛的分類' if record['action'] in MODES else '還原上次整理'
     else:
         ops, touched, msg = plan(action, space)
     if not ops or not apply:
@@ -337,7 +397,7 @@ def _execute(action, apply):
         raise Stop('超過 Ardia 單次 500 個操作的限制，未變更。')
     # Stay on the same profile and reject changes while classifying titles.
     check_scope, check_space = current()
-    if check_scope != scope or layout(check_space) != before or signature(check_space) != signature(space):
+    if check_scope != scope or layout(check_space) != before or signature(check_space, action) != signature(space, action):
         raise Stop('分頁剛有變動，請重試。')
     # Persist the recovery point before the first browser mutation, including
     # when a batch is interrupted or the user switches windows during apply.
