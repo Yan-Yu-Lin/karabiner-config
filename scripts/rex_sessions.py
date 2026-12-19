@@ -29,8 +29,21 @@ CLI = (Path.home() / 'Library/Application Support/com.superlogical.rex/RexServer
 STATE = Path.home() / 'Library/Application Support/KarabinerScripts/Rex'
 HOME = str(Path.home())
 SHELLS = {'fish', 'zsh', 'bash', 'sh', 'login', '-fish', '-zsh'}
-# Rex's own random labels look like "floral-tundra": two plain words.
-RANDOM = re.compile(r'^[a-z]{3,10}-[a-z]{3,10}$')
+# Rex names unnamed sessions "<adjective>-<noun>" from word lists built into the server
+# binary (read with `strings`, Rex server 0.1.0-preview.21). Only those count as random:
+# a two-word label like "claude-bridge" that a person or agent chose must never be renamed.
+RANDOM_ADJ = set('amber brave crisp dusty eager lunar misty solar still tidal wispy cosmic '
+                 'fading floral gentle hidden lively silent sunlit humming morning rolling'.split())
+RANDOM_NOUN = set('atoll basin brook cedar cliff ember fjord glade ridge river shoal spire bluff '
+                  'creek delta marsh oasis canyon forest hollow lagoon meadow sierra steppe summit '
+                  'tundra valley willow alcove grotto quarry strait harbour orchard prairie '
+                  'thicket narrows savanna terrace'.split())
+TOGGLE_SECONDS = 60  # "same key again = undo" only shortly after the first press
+
+
+def is_random(label):
+    a, _, b = label.partition('-')
+    return a in RANDOM_ADJ and b in RANDOM_NOUN
 
 
 class Stop(Exception):
@@ -112,7 +125,7 @@ def compact(sessions):
             panes = [describe_pane(p) for p in t['panes']]
             name = t['label'] if not t['label'].startswith('Window ') else ''
             tabs.append((name + ': ' if name else '') + ' + '.join(dict.fromkeys(panes)))
-        mark = ' (random name)' if RANDOM.match(s['label']) else ''
+        mark = ' (random name)' if is_random(s['label']) else ''
         lines.append(f'S{i} "{s["label"]}"{mark} | ' + ' ; '.join(tabs or ['(empty)']))
     return '\n'.join(lines)
 
@@ -160,7 +173,7 @@ def llm_plan(sessions, tabs=False):
                                                'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=45) as resp:
         reply = json.loads(json.load(resp)['choices'][0]['message']['content'])
-    cache.write_text(json.dumps({'digest': digest, 'at': time.time(), 'reply': reply}))
+    write_json(cache, {'digest': digest, 'at': time.time(), 'reply': reply})
     return reply, len(prompt), False
 
 
@@ -222,7 +235,7 @@ def validate(raw, sessions):
         i = sid_index(k, n)
         v = re.sub(r'[^a-z0-9-]+', '-', str(v).lower()).strip('-')[:30]
         # Only Rex's random labels are replaced; names Arthur or an agent chose stay.
-        if (i is not None and RANDOM.match(sessions[i]['label']) and v
+        if (i is not None and is_random(sessions[i]['label']) and v
                 and v != sessions[i]['label'] and v not in taken):
             labels[i] = v
             taken.add(v)
@@ -267,39 +280,73 @@ def pane_title(sessions, i, t):
     return ' + '.join(dict.fromkeys(clean_title(p['title']) for p in sessions[i]['tabs'][t]['panes']))
 
 
-def run(action, apply, rename, tabs=False, on_done=None):
+def write_json(path, data):
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data))
+    tmp.replace(path)  # atomic: a kill mid-write never leaves a broken file
+
+
+def load_history(path):
+    try:
+        history = json.loads(path.read_text())
+        return history if isinstance(history, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def safe_state():
+    try:
+        return state()
+    except Exception:
+        return None
+
+
+def run(action, apply, rename, tabs=False, started=None):
+    """Returns (message, followup). followup, if any, runs after the lock is released."""
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     hist_file = STATE / 'history.json'
-    history = json.loads(hist_file.read_text()) if hist_file.exists() else []
+    history = load_history(hist_file)
+    before = state()
+    last = history[-1] if history else None
+    # Same key again shortly after it ran, with nothing changed since = undo it.
+    if (action == 'ai' and apply and last and last.get('action') == 'ai'
+            and [tuple(x) for x in last.get('after', [])] == before
+            and time.time() - last.get('at', 0) < TOGGLE_SECONDS):
+        action = 'undo'
     if action == 'undo':
         if not history:
             raise Stop('沒有上一筆 Rex 整理紀錄。')
         rec = history[-1]
-        now = state()
-        if [tuple(x) for x in rec['after']] != now:
+        if [tuple(x) for x in rec['after']] != before:
             raise Stop('session 在整理後有變動（新增/關閉/改名/移動），為避免弄亂，未還原。')
         if not apply:
-            return '預覽：還原上次整理（順序＋名稱）'
-        for sid, label in rec['before']:
-            if dict(now)[sid] != label:
-                rex('session', 'rename', sid, label)
-        apply_order([sid for sid, _ in rec['before']])
-        history.pop()
-        hist_file.write_text(json.dumps(history[-12:]))
-        return '已還原上次整理'
+            return '預覽：還原上次整理（順序＋名稱）', None
+        target = [tuple(x) for x in rec['before']]
+        try:
+            now = dict(before)
+            for sid, label in target:
+                if sid in now and now[sid] != label:
+                    rex('session', 'rename', sid, label)
+            apply_order([sid for sid, _ in target if sid in now])
+        finally:
+            after = safe_state()
+            if after == target:
+                history.pop()
+            elif after is not None and after != before:
+                rec['after'] = after  # partly restored: pressing again continues from here
+            write_json(hist_file, history[-12:])
+        if after != target:
+            raise Stop('還原沒有完全成功，請再按一次或檢查側欄。')
+        return '已還原上次整理', None
 
-    before = state()
-    # Same key again right after it ran = undo (like Ardia's Caps+A).
-    if (apply and history and [tuple(x) for x in history[-1]['after']] == before
-            and history[-1].get('action') == 'ai'):
-        return run('undo', apply, rename)
-
+    if action == 'ai' and apply and started:
+        started()  # only now: not when busy, not when this press is an undo
     t0 = time.monotonic()
     sessions = snapshot()
     t1 = time.monotonic()
     if action == 'dump':
         text = compact(sessions)
-        return f'{text}\n\n({len(sessions)} sessions, {len(text)} chars, 讀取 {t1 - t0:.2f}s)'
+        return f'{text}\n\n({len(sessions)} sessions, {len(text)} chars, 讀取 {t1 - t0:.2f}s)', None
     # On --apply the misfiled check runs as its own call after reordering (faster, better groups).
     raw, plen, cached = llm_plan(sessions, tabs and not apply)
     t2 = time.monotonic()
@@ -307,47 +354,51 @@ def run(action, apply, rename, tabs=False, on_done=None):
     order = target_order(len(sessions), groups)
     member = {i: name for name, idx in groups for i in idx}
 
-    llm = '快取' if cached else f'{t2 - t1:.2f}s'
-    out = [f'讀取 {len(sessions)} 個 session：{t1 - t0:.2f}s；LLM（{LLM_MODEL}, prompt {plen} 字元）：{llm}', '',
-           '分組：']
-    for name, idx in groups:
-        out.append(f'  [{name}] ' + ', '.join(sessions[i]['label'] for i in idx))
-    out += ['', '新順序（→ 為改名建議）：']
-    for pos, i in enumerate(order, 1):
-        s = sessions[i]
-        moved = '' if pos - 1 == i else f'  (原 #{i + 1})'
-        new = f' → {labels[i]}' if i in labels else ''
-        tag = f'[{member[i]}] ' if i in member else ''
-        out.append(f'  {pos:2}. {tag}{s["label"]}{new}{moved}')
-    if misfiled:
-        out += ['', '放錯 session 的分頁（只回報，Rex API 不能跨 session 搬分頁）：']
-        for i, t, better in misfiled:
-            dest = sessions[better]['label'] if better is not None else '新 session'
-            out.append(f'  {sessions[i]["label"]} 第 {t + 1} 個分頁「{pane_title(sessions, i, t)}」→ 比較適合 {dest}')
     if not apply:
-        out.insert(0, '預覽（沒有變更）。加 --apply 套用順序' + ('、--rename 一併改名' if labels else '') + '。')
-        return '\n'.join(out)
+        llm = '快取' if cached else f'{t2 - t1:.2f}s'
+        out = ['預覽（沒有變更）。加 --apply 套用順序' + ('、--rename 一併改名' if labels else '') + '。',
+               f'讀取 {len(sessions)} 個 session：{t1 - t0:.2f}s；LLM（{LLM_MODEL}, prompt {plen} 字元）：{llm}',
+               '', '分組：']
+        for name, idx in groups:
+            out.append(f'  [{name}] ' + ', '.join(sessions[i]['label'] for i in idx))
+        out += ['', '新順序（→ 為改名建議）：']
+        for pos, i in enumerate(order, 1):
+            moved = '' if pos - 1 == i else f'  (原 #{i + 1})'
+            new = f' → {labels[i]}' if i in labels else ''
+            tag = f'[{member[i]}] ' if i in member else ''
+            out.append(f'  {pos:2}. {tag}{sessions[i]["label"]}{new}{moved}')
+        if misfiled:
+            out += ['', '放錯 session 的分頁（只回報，Rex API 不能跨 session 搬分頁）：']
+            out += ['  ' + line for line in misfiled_lines(sessions, raw)]
+        return '\n'.join(out), None
 
     if state() != before:
         raise Stop('session 剛有變動，請重試。')
-    rec = {'action': 'ai', 'before': before}
-    (STATE / 'pending.json').write_text(json.dumps(rec))
-    if rename:
-        for i, label in labels.items():
-            rex('session', 'rename', sessions[i]['session_id'], label)
-    apply_order([sessions[i]['session_id'] for i in order])
-    rec['after'] = state()
-    if rec['after'] != before:
-        history.append(rec)
-        hist_file.write_text(json.dumps(history[-12:]))
-    (STATE / 'pending.json').unlink()
+    rec = {'action': 'ai', 'before': before, 'at': time.time()}
+    try:
+        if rename:
+            for i, label in labels.items():
+                rex('session', 'rename', sessions[i]['session_id'], label)
+                sessions[i]['label'] = label  # later messages use the name the sidebar shows
+        apply_order([sessions[i]['session_id'] for i in order])
+    finally:
+        # Always record what really happened, even after a partial failure, so it can be undone.
+        after = safe_state()
+        if after is not None and after != before:
+            rec['after'] = after
+            history.append(rec)
+            write_json(hist_file, history[-12:])
     msg = f'Rex：{len(groups)} 組' + (f'，改名 {len(labels)} 個' if rename and labels else '') + '（再按一次還原）'
-    if tabs:
-        if on_done:
-            on_done(msg)  # show the reorder result now; the misfiled check takes a few more seconds
-        lines = misfiled_lines(sessions, llm_misfiled(sessions))
-        msg = ('放錯 session 的分頁：\n' + '\n'.join(lines)) if lines else '沒有放錯 session 的分頁'
-    return msg
+    if not tabs:
+        return msg, None
+
+    def followup():
+        try:
+            lines = misfiled_lines(sessions, llm_misfiled(sessions))
+        except Exception as exc:
+            return f'分頁檢查失敗（整理已完成）：{type(exc).__name__}'
+        return ('放錯 session 的分頁：\n' + '\n'.join(lines)) if lines else '沒有放錯 session 的分頁'
+    return msg, followup
 
 
 def main():
@@ -359,24 +410,30 @@ def main():
     parser.add_argument('--notify', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
-    rc = 0
-    if args.apply and args.notify and args.action == 'ai':
-        subprocess.Popen(['/usr/bin/osascript', '-e', 'display notification "AI 整理中…" with title "Rex"'])
+    rc, followup = 0, None
+
+    def started():
+        if args.notify:
+            subprocess.Popen(['/usr/bin/osascript', '-e', 'display notification "AI 整理中…" with title "Rex"'])
     try:
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (STATE / 'lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            msg = run(args.action, args.apply, args.rename, args.tabs,
-                      on_done=notify if args.notify else None)
+            msg, followup = run(args.action, args.apply, args.rename, args.tabs, started)
     except BlockingIOError:
-        return 1
+        msg, rc = '上一個整理還在進行，請稍候再按。', 1
     except Stop as exc:
         msg, rc = str(exc), 1
     except Exception as exc:  # proxy down, bad JSON, rex timeout...
         msg, rc = f'中斷：{type(exc).__name__}: {exc}', 1
     print(msg, file=sys.stderr if rc else sys.stdout)
     if args.notify and msg:
-        notify(msg if msg.startswith('放錯') else msg.splitlines()[0])
+        notify(msg.splitlines()[0])
+    if followup:  # the lock is free again: an undo press now works
+        extra = followup()
+        print(extra)
+        if args.notify:
+            notify(extra)
     return rc
 
 
