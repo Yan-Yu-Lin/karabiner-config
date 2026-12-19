@@ -149,8 +149,10 @@ def llm_groups(tabs):
         "Group these browser tabs by subject (what the page is about), not by website. "
         "Use the site name to understand vague titles like 'Homepage'. "
         "Each group needs at least 2 tabs; leave tabs that fit no group out. "
-        "Group names: 1-3 words, Traditional Chinese if the tabs are mostly Chinese, else English. "
-        'Reply only JSON: {"groups":[{"name":"...","tabs":[0,1]}]}\n\n' + lines)
+        "Group names: short, in Traditional Chinese as used in Taiwan (繁體中文, never Simplified); "
+        "keep proper nouns like Rust or Minecraft in English. "
+        "Give each group one fitting emoji as its icon. "
+        'Reply only JSON: {"groups":[{"name":"...","icon":"🦀","tabs":[0,1]}]}\n\n' + lines)
     body = json.dumps({'model': LLM_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
                        'response_format': {'type': 'json_object'}, **LLM_EXTRA}).encode()
     req = urllib.request.Request(PROXY, body, {'Authorization': f'Bearer {key}',
@@ -163,7 +165,11 @@ def llm_groups(tabs):
                if isinstance(i, int) and 0 <= i < len(tabs) and i not in used]
         if len(idx) >= 2:
             used.update(idx)
-            result.append((str(g['name']), [tabs[i]['id'] for i in idx]))
+            icon = str(g.get('icon') or '').strip()
+            # One emoji only (a few code points for ZWJ/variation selectors), no plain text.
+            if not icon or len(icon) > 8 or any(c.isascii() for c in icon):
+                icon = None
+            result.append((str(g['name']), [tabs[i]['id'] for i in idx], icon))
     return result
 
 
@@ -208,12 +214,14 @@ def plan(action, space):
         msg = f'依網域排序 {len(tabs)} 頁' if ops else '分頁已排好'
     elif action in MODES:
         eligible = {t['id'] for t in tabs}
-        for label, ids in clusters(tabs, action):
+        for label, ids, *icon in clusters(tabs, action):
             if len(ids) < 2 or len(ids) != len(set(ids)) or not set(ids) <= eligible - touched:
                 raise Stop('分類結果有誤，未變更分頁。')
             touched.update(ids)
             ops.append({'op': 'group.create', 'name': ' '.join(label.split())[:60],
                         'tabs': ids, 'pinned': False, 'collapsed': space.get('activeTab') not in ids})
+            if icon and icon[0]:
+                ops[-1]['icon'] = icon[0]
         msg = f'{MODES[action]}分類：{len(touched)} 頁，{len(ops)} 組' if ops else '沒有可合併的同類分頁'
     elif action in ('pin', 'unpin'):
         pin = action == 'pin'
