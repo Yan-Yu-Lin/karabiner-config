@@ -518,9 +518,11 @@ def _execute(action, apply, started=None):
             # longest common subsequence of now and target is already in order and stays.
             out_of_place = {x[1] for x in target} - lcs([x[1] for x in now[src]], [x[1] for x in target])
             fixed = {x['id'] for x in now_space[src] if not movable(x)}  # Split View, shared
-            if out_of_place & fixed:
-                raise Stop('分割畫面或共用資料夾的位置變了，無法完全還原，請手動調整。')
             more = arrange(target, out_of_place, now[src][-1] if now[src] else None)
+            # arrange() also moves untouched neighbours (the item before a moved one, the
+            # swapped tail), so check the ops it actually produced, not just out_of_place.
+            if any((op.get('tabs') or [op.get('group')])[0] in fixed for op in more):
+                raise Stop('分割畫面或共用資料夾的位置變了，無法完全還原，請手動調整。')
             if len(more) > 500:
                 raise Stop('還原需要的移動超過 Ardia 單次上限，請手動調整。')
             if more:
