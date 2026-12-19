@@ -14,6 +14,7 @@
   "ardia-ungroup": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py ungroup --apply --notify"},
   "ardia-next": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py next --apply --notify"},
   "ardia-prev": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py prev --apply --notify"},
+  "rex-ai": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/rex_sessions.py ai --apply --rename --tabs --notify"},
   "ardia-duplicates": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py duplicates --apply --notify"},
   "space-next": {"shell": "echo 'next' > /tmp/spacenav.fifo"},
   "space-prev": {"shell": "echo 'prev' > /tmp/spacenav.fifo"},

@@ -37,6 +37,7 @@
                 :games     ["^com\\.grizzlygames\\.thronefall$"]
                 :arc       ["^company\\.thebrowser\\.Browser$"]
                 :ardia     ["^com\\.ardia\\.browser$"]
+                :rex       ["^com\\.superlogical\\.rex$"]
                 :raycast   ["^com\\.raycast\\.macos$"]
                 :ghostty   ["^com\\.mitchellh\\.ghostty$"]
                 ;; Also matches any cmux Smooth fork build: .smooth, .smoothnext, ...
@@ -341,6 +342,12 @@
                  [:!C7 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.7" :repeat false} [:ardia ["ardia-command-bar" 1]]]
                  [:!C8 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.8" :repeat false} [:ardia ["ardia-command-bar" 1]]]
                  [:!C9 {:shell "/usr/bin/notifyutil -p dev.arthurlin.ArdiaBridge.pick.9" :repeat false} [:ardia ["ardia-command-bar" 1]]]]}
+
+        ;; Rex: AI reorders sessions so related ones sit together, renames Rex's random
+        ;; labels (floral-tundra...), then reports tabs that sit in the wrong session.
+        ;; Same key again right after = undo. scripts/rex_sessions.py
+        {:des "Rex - Caps+A AI organize sessions"
+         :rules [[:a {:shell "echo 'rex-ai' > /tmp/karabiner-scripts.fifo &" :repeat false} [:rex ["caps-mode" 1]]]]}
 
         {:des "Ardia - Caps tab actions"
          :rules [[:s {:shell "echo 'ardia-sort' > /tmp/karabiner-scripts.fifo &" :repeat false} [:ardia ["caps-mode" 1]]]
