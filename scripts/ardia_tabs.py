@@ -126,7 +126,50 @@ def sorted_order(space, tabs):
     return [by_id[next(sequence)['id']] if x[1] in ids else x for x in order]
 
 
+PROXY = 'http://127.0.0.1:8317/v1/chat/completions'
+PROXY_CONFIG = Path.home() / '.cli-proxy-api/config.yaml'
+LLM_MODEL = 'gpt-6-luna'
+
+
+def llm_groups(tabs):
+    """Ask gpt-6-luna through the local CLIProxyAPI to group tabs by subject.
+
+    Sends titles and hostnames (not full URLs). Returns [(name, [ids])]; raises on
+    any failure so the caller can fall back to the local classifier.
+    """
+    import re
+    import urllib.request
+    key = re.search(r'api-keys:\s*\n\s*-\s*["\']?([^"\'\n]+)', PROXY_CONFIG.read_text()).group(1)
+    lines = '\n'.join(f"{i}: {' '.join(t['title'].split())[:120]} ({site(t)})"
+                      for i, t in enumerate(tabs))
+    prompt = (
+        "Group these browser tabs by subject (what the page is about), not by website. "
+        "Use the site name to understand vague titles like 'Homepage'. "
+        "Each group needs at least 2 tabs; leave tabs that fit no group out. "
+        "Group names: 1-3 words, Traditional Chinese if the tabs are mostly Chinese, else English. "
+        'Reply only JSON: {"groups":[{"name":"...","tabs":[0,1]}]}\n\n' + lines)
+    body = json.dumps({'model': LLM_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
+                       'response_format': {'type': 'json_object'}}).encode()
+    req = urllib.request.Request(PROXY, body, {'Authorization': f'Bearer {key}',
+                                               'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        reply = json.load(resp)['choices'][0]['message']['content']
+    used, result = set(), []
+    for g in json.loads(reply)['groups']:
+        idx = [i for i in dict.fromkeys(g['tabs'])
+               if isinstance(i, int) and 0 <= i < len(tabs) and i not in used]
+        if len(idx) >= 2:
+            used.update(idx)
+            result.append((str(g['name']), [tabs[i]['id'] for i in idx]))
+    return result
+
+
 def clusters(tabs, mode):
+    if mode == 'ai':
+        try:
+            return llm_groups(tabs)
+        except Exception as exc:  # proxy down, auth expired, bad JSON...
+            print(f'LLM 分類失敗，改用本機：{type(exc).__name__}', file=sys.stderr)
     if mode != 'group':
         from ardia_topics import groups
         return groups(tabs, mode)
@@ -304,6 +347,10 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     rc = 0
+    if args.action == 'ai' and args.apply and args.notify:
+        # The LLM takes several seconds; say it started so the key doesn't feel dead.
+        subprocess.Popen(['/usr/bin/osascript', '-e',
+                          'display notification "AI 分類中…" with title "Ardia"'])
     try:
         msg = execute(args.action, args.apply)
     except BlockingIOError:
