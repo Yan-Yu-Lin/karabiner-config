@@ -517,8 +517,10 @@
                  [:c [["cleanshot-mode" 1] [:hud "show cleanshot"]] [:!minecraft ["caps-mode" 1]]]
                  ;; R: cycle key-repeat delay 500/250/180ms (script shows HUD)
                  [:r "/Users/linyanyu/karabiner-config/scripts/toggle-key-repeat.sh" [:!minecraft ["caps-mode" 1]]]
-                 ;; B: toggle JankyBorders fade animation on/off (script shows HUD)
-                 [:b "/Users/linyanyu/karabiner-config/scripts/toggle-border-fade.sh" [:!minecraft ["caps-mode" 1]]]
+                 ;; B: toggle JankyBorders (white focus ring) completely on/off
+                 [:b {:shell "/Users/linyanyu/karabiner-config/scripts/toggle-borders.sh" :repeat false} [:!minecraft ["caps-mode" 1]]]
+                 ;; Shift+B: toggle JankyBorders fade animation on/off (script shows HUD)
+                 [:!Sb "/Users/linyanyu/karabiner-config/scripts/toggle-border-fade.sh" [:!minecraft ["caps-mode" 1]]]
                  ;; M: swap native menu bar <-> SketchyBar (daemon applescript —
                  ;; defaults write doesn't apply live, System Events is the only
                  ;; channel that works; hover-reveal is broken under SketchyBar).

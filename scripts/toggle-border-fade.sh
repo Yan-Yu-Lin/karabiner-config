@@ -1,5 +1,5 @@
 #!/bin/bash
-# Toggle JankyBorders fade animation (150ms ↔ off). Applies live to the running
+# Toggle JankyBorders fade animation (150ms ↔ off). Bound to Caps+Shift+B. Applies live to the running
 # borders-fade instance and persists via a state file that the AeroSpace
 # after-startup-command launch line reads at login.
 

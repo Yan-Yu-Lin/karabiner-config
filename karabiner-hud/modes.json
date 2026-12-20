@@ -20,6 +20,10 @@
             ],
             [
                 "B",
+                "border on/off"
+            ],
+            [
+                "⇧B",
                 "border fade"
             ]
         ],
@@ -497,7 +501,7 @@
                 "instant"
             ],
             [
-                "⇪ B",
+                "⇪ ⇧B",
                 "toggle"
             ]
         ]
@@ -514,7 +518,7 @@
                 "instant"
             ],
             [
-                "⇪ B",
+                "⇪ ⇧B",
                 "toggle"
             ]
         ]
@@ -645,6 +649,32 @@
             [
                 "esc",
                 "cancel"
+            ]
+        ]
+    },
+    "border-on": {
+        "title": "BORDER: ON",
+        "keys": [
+            [
+                "●",
+                "white ring"
+            ],
+            [
+                "⇪ B",
+                "toggle"
+            ]
+        ]
+    },
+    "border-off": {
+        "title": "BORDER: OFF",
+        "keys": [
+            [
+                "○",
+                "white ring"
+            ],
+            [
+                "⇪ B",
+                "toggle"
             ]
         ]
     }

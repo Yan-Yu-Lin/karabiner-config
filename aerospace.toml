@@ -6,7 +6,7 @@ start-at-login = true
 
 # Start JankyBorders and SketchyBar with AeroSpace
 after-startup-command = [
-  'exec-and-forget /bin/bash -c "/opt/homebrew/bin/borders-fade active_color=0xffffffff inactive_color=0x00000000 width=8.0 hidpi=on fade_duration=$(cat ~/.config/borders-fade-duration 2>/dev/null || echo 150)"',
+  'exec-and-forget /bin/bash -c "[ \"$(cat ~/.config/borders-enabled 2>/dev/null)\" = 0 ] || /opt/homebrew/bin/borders-fade active_color=0xffffffff inactive_color=0x00000000 width=8.0 hidpi=on fade_duration=$(cat ~/.config/borders-fade-duration 2>/dev/null || echo 150)"',
   'exec-and-forget sketchybar',
   'exec-and-forget sketchybar_row2',
 ]
