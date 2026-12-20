@@ -7,6 +7,8 @@ model maps over directly: a workspace is a "tab", a workspace group is a
 
   cmux_tabs.py ai        group loose workspaces by subject (gpt-6-luna-fast via
                          the local CLIProxyAPI); joins existing groups first
+  cmux_tabs.py sort      order by title (project prefix): pinned first, then each group
+                         (groups by name, members by title), then loose workspaces
   cmux_tabs.py ungroup   dissolve every group (members stay); undoable
   cmux_tabs.py undo      restore the state before the last ai/ungroup
   cmux_tabs.py move      move the selected workspace into a group you pick
@@ -195,11 +197,27 @@ def write_json(path, data):
     tmp.replace(path)
 
 
-def safe_layout():
-    try:
-        return layout(*snapshot())
-    except Exception:
-        return None
+def safe_layout(before=None, want=None, wait=1.5):
+    """The layout after a change. cmux applies socket mutations asynchronously, so
+    `workspace list` can still show the old state for a moment: poll until it
+    differs from `before` (or its order equals `want`), at most `wait` seconds."""
+    # cmux also normalizes order (a group's anchor first, members contiguous), so
+    # `want` may never match exactly: changed and stable for two reads also counts.
+    deadline = time.monotonic() + wait
+    prev = None
+    while True:
+        try:
+            now = layout(*snapshot())
+        except Exception:
+            return None
+        if want is not None and now['order'] == want:
+            return now
+        if (before is None or now != before) and now == prev:
+            return now
+        if time.monotonic() >= deadline:
+            return now
+        prev = now
+        time.sleep(0.08)
 
 
 def notify(msg):
@@ -214,7 +232,7 @@ def run(action, apply, started=None):
     ws, groups = snapshot()
     before = layout(ws, groups)
     last = history[-1] if history else None
-    if (action in ('ai', 'ungroup') and apply and last and last.get('action') == action
+    if (action in ('ai', 'ungroup', 'sort') and apply and last and last.get('action') == action
             and last.get('after') == before and time.time() - last.get('at', 0) < TOGGLE_SECONDS):
         action = 'undo'
 
@@ -242,7 +260,7 @@ def run(action, apply, started=None):
                 recreate(g)
             cmux('reorder-workspaces', '--order', ','.join(rec['before']['order']), parse=False)
         finally:
-            after = safe_layout()
+            after = safe_layout(before, want=rec['before']['order'])
             if after is not None and after != before:
                 history.pop()  # something was restored; a partial result is not re-undoable
                 write_json(hist_file, history[-12:])
@@ -277,7 +295,7 @@ def run(action, apply, started=None):
                 rec['created'].append(gref)
                 cmux('workspace-group', 'set-icon', gref, '--symbol', g['icon'], parse=False)
         finally:
-            after = safe_layout()
+            after = safe_layout(before)
             if after is not None and after != before:
                 rec['after'] = after
                 history.append(rec)
@@ -297,12 +315,40 @@ def run(action, apply, started=None):
             for g in info:
                 cmux('workspace-group', 'ungroup', g['ref'], parse=False)
         finally:
-            after = safe_layout()
+            after = safe_layout(before)
             if after is not None and after != before:
                 rec['after'] = after
                 history.append(rec)
                 write_json(hist_file, history[-12:])
         return f'解散 {len(info)} 個分組（再按一次還原）'
+
+    if action == 'sort':
+        key = lambda w: clean(w.get('title')).casefold()
+        names = {g['ref']: (g.get('name') or '').casefold() for g in groups}
+        pinned = [w for w in ws if w.get('pinned')]
+        rest = [w for w in ws if not w.get('pinned')]
+        blocks = {}
+        for w in rest:
+            if w['group']:
+                blocks.setdefault(w['group'], []).append(w)
+        order = [w['ref'] for w in pinned]
+        for gref in sorted(blocks, key=lambda g: names.get(g, '')):
+            order += [w['ref'] for w in sorted(blocks[gref], key=key)]
+        order += [w['ref'] for w in sorted((w for w in rest if not w['group']), key=key)]
+        if order == before['order']:
+            return '已經排好了'
+        if not apply:
+            return '預覽：' + ' / '.join(clean(next(w['title'] for w in ws if w['ref'] == r))[:20] for r in order)
+        rec = {'action': 'sort', 'before': before, 'at': time.time()}
+        try:
+            cmux('reorder-workspaces', '--order', ','.join(order), parse=False)
+        finally:
+            after = safe_layout(before, want=order)
+            if after is not None and after != before:
+                rec['after'] = after
+                history.append(rec)
+                write_json(hist_file, history[-12:])
+        return '依標題排序（再按一次還原）'
 
     if action == 'move':
         return move_selected(ws, groups, apply)
@@ -364,7 +410,7 @@ def move_selected(ws, groups, apply):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['ai', 'ungroup', 'undo', 'move', 'dump'])
+    parser.add_argument('action', choices=['ai', 'sort', 'ungroup', 'undo', 'move', 'dump'])
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--notify', action='store_true')
     args = parser.parse_args()

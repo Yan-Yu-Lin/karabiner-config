@@ -16,6 +16,7 @@
   "ardia-prev": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/ardia_tabs.py prev --apply --notify"},
   "rex-ai": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/rex_sessions.py ai --apply --rename --tabs --notify"},
   "cmux-ai": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py ai --apply --notify"},
+  "cmux-sort": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py sort --apply --notify"},
   "cmux-ungroup": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py ungroup --apply --notify"},
   "cmux-undo": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py undo --apply --notify"},
   "cmux-move": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py move --apply --notify"},

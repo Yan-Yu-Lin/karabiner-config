@@ -111,6 +111,10 @@
                         "AI groups"
                     ],
                     [
+                        "S",
+                        "sort by title"
+                    ],
+                    [
                         "U / ⇧U",
                         "ungroup all / undo"
                     ]
@@ -141,6 +145,10 @@
                     [
                         "A",
                         "AI groups"
+                    ],
+                    [
+                        "S",
+                        "sort by title"
                     ],
                     [
                         "U / ⇧U",
@@ -229,6 +237,10 @@
                     [
                         "A",
                         "AI groups"
+                    ],
+                    [
+                        "S",
+                        "sort by title"
                     ],
                     [
                         "U / ⇧U",
