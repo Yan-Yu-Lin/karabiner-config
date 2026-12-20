@@ -12,6 +12,7 @@ model maps over directly: a workspace is a "tab", a workspace group is a
   cmux_tabs.py ungroup   dissolve every group (members stay); undoable
   cmux_tabs.py undo      restore the state before the last ai/ungroup
   cmux_tabs.py move      move the selected workspace into a group you pick
+  cmux_tabs.py rename    AI-name the selected workspace from what its thread is about
   cmux_tabs.py dump      print what the LLM would see
 
 Same key again within 60 s, with nothing changed since = undo (as in Ardia).
@@ -159,6 +160,47 @@ def llm_groups(loose, existing, ws):
     return adds, new
 
 
+def thread_text(w, limit=3500):
+    """The end of the workspace's focused terminal: the latest turns of the chat."""
+    try:
+        screen = cmux('read-screen', '--workspace', w['ref'], '--scrollback', '--lines', '200', parse=False)
+    except Stop:
+        screen = ''
+    keep = []
+    for line in screen.splitlines():
+        t = ' '.join(line.split())
+        if not t or not re.search(r'\w', t):  # rules, borders, blank lines
+            continue
+        keep.append(t[:200])
+    return '\n'.join(keep)[-limit:]
+
+
+def llm_name(w):
+    """Ask luna for a short name for this thread."""
+    import urllib.request
+    prompt = (
+        "Name this coding-agent chat for a sidebar. Read what it is actually about.\n"
+        "Format: an UPPERCASE project tag, a colon, then 4-14 characters of Traditional Chinese as used "
+        "in Taiwan (繁體中文, never Simplified) saying what this thread does, e.g. "
+        '"DRG: 更新 Anti-Lag 模組" or "OMP: 推送客製分支". Keep product names in English. '
+        "If the current title already has a fitting tag, reuse it.\n"
+        'Reply only JSON: {"name":"..."}\n\n'
+        f"Current title: {clean(w.get('title'))}\n"
+        f"Last thing the user asked: {' '.join(str(w.get('latest_submitted_message') or '').split())[:300]}\n"
+        f"End of the conversation:\n{thread_text(w)}")
+    key = re.search(r'api-keys:\s*\n\s*-\s*["\']?([^"\'\n]+)', PROXY_CONFIG.read_text()).group(1)
+    body = json.dumps({'model': LLM_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
+                       'response_format': {'type': 'json_object'}, **LLM_EXTRA}).encode()
+    req = urllib.request.Request(PROXY, body, {'Authorization': f'Bearer {key}',
+                                               'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        name = json.loads(json.load(resp)['choices'][0]['message']['content']).get('name')
+    name = ' '.join(str(name or '').split())[:40]
+    if not name:
+        raise Stop('AI 沒有給出名稱。')
+    return name
+
+
 def group_info(groups):
     return [{'ref': g['ref'], 'name': g.get('name') or '', 'icon': g.get('icon_symbol'),
              'color': g.get('custom_color'), 'collapsed': bool(g.get('is_collapsed')),
@@ -272,7 +314,7 @@ def run(action, apply, started=None):
         if not loose or (len(loose) < 2 and not existing):
             return '看起來已經分類好了' if existing else '沒有可分組的 workspace'
         if apply and started:
-            started()
+            started('AI 分組中…')
         adds, new = llm_groups(loose, existing, ws)
         names = {g['ref']: g.get('name') for g in groups}
         if not adds and not new:
@@ -350,6 +392,33 @@ def run(action, apply, started=None):
                 write_json(hist_file, history[-12:])
         return '依標題排序（再按一次還原）'
 
+    if action == 'rename':
+        cur = next((w for w in ws if w.get('selected')), None)
+        if not cur:
+            raise Stop('找不到目前的 workspace。')
+        # Same key again within 60 s on the same, untouched workspace = put the old name back.
+        if (apply and last and last.get('action') == 'rename' and last.get('ref') == cur['ref']
+                and cur.get('custom_title') == last.get('name')
+                and time.time() - last.get('at', 0) < TOGGLE_SECONDS):
+            if last.get('old'):
+                cmux('workspace-action', '--action', 'rename', '--workspace', cur['ref'],
+                     '--title', last['old'], parse=False)
+            else:
+                cmux('workspace-action', '--action', 'clear-name', '--workspace', cur['ref'], parse=False)
+            history.pop()
+            write_json(hist_file, history[-12:])
+            return '已還原原本的名稱'
+        if apply and started:
+            started('AI 命名中…')
+        name = llm_name(cur)
+        if not apply:
+            return f'預覽：{clean(cur.get("title"))} → {name}'
+        cmux('workspace-action', '--action', 'rename', '--workspace', cur['ref'], '--title', name, parse=False)
+        history.append({'action': 'rename', 'ref': cur['ref'], 'name': name, 'at': time.time(),
+                        'old': cur.get('custom_title') if cur.get('has_custom_title') else None})
+        write_json(hist_file, history[-12:])
+        return f'改名：{name}（再按一次還原）'
+
     if action == 'move':
         return move_selected(ws, groups, apply)
     raise Stop('不支援的指令')
@@ -410,16 +479,17 @@ def move_selected(ws, groups, apply):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['ai', 'sort', 'ungroup', 'undo', 'move', 'dump'])
+    parser.add_argument('action', choices=['ai', 'sort', 'ungroup', 'undo', 'move', 'rename', 'dump'])
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--notify', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
     rc = 0
 
-    def started():
+    def started(text):
         if args.notify:
-            subprocess.Popen(['/usr/bin/osascript', '-e', 'display notification "AI 分組中…" with title "cmux"'])
+            subprocess.Popen(['/usr/bin/osascript', '-e', 'on run argv', '-e',
+                              'display notification (item 1 of argv) with title "cmux"', '-e', 'end run', text])
     try:
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (STATE / 'lock').open('a') as lock:
