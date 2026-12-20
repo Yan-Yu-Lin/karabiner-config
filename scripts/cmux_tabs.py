@@ -65,8 +65,10 @@ def cmux(*args, parse=True):
 
 def snapshot():
     """Workspaces in sidebar order plus groups, in cmux's own refs."""
-    ws = cmux('workspace', 'list', '--json')['workspaces']
+    # Groups first: that call is live and refreshes cmux's mirrored snapshot, which
+    # `workspace list` answers from (otherwise order/selection can be stale).
     groups = cmux('workspace-group', 'list', '--json').get('groups') or []
+    ws = cmux('workspace', 'list', '--json')['workspaces']
     member = {}
     for g in groups:
         for ref in g.get('member_workspace_refs') or []:
@@ -101,6 +103,16 @@ def describe(w):
     return ' | '.join(bits)
 
 
+def proxy_key():
+    try:
+        m = re.search(r'api-keys:\s*\n\s*-\s*["\']?([^"\'\n]+)', PROXY_CONFIG.read_text())
+    except OSError:
+        m = None
+    if not m:
+        raise Stop('找不到 CLIProxyAPI 的 key（~/.cli-proxy-api/config.yaml）。')
+    return m.group(1)
+
+
 def llm_groups(loose, existing, ws):
     """Ask luna which loose workspaces join an existing group or form new ones."""
     import urllib.request
@@ -122,7 +134,7 @@ def llm_groups(loose, existing, ws):
         + 'Reply only JSON: {' + ('"add":[{"group":"E0","items":[3]}],' if existing else '')
         + '"groups":[{"name":"...","icon":"hammer","items":[0,1]}]}\n\n'
         + folders + ('\nLoose workspaces:\n' if existing else '') + lines)
-    key = re.search(r'api-keys:\s*\n\s*-\s*["\']?([^"\'\n]+)', PROXY_CONFIG.read_text()).group(1)
+    key = proxy_key()
     body = json.dumps({'model': LLM_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
                        'response_format': {'type': 'json_object'}, **LLM_EXTRA}).encode()
     req = urllib.request.Request(PROXY, body, {'Authorization': f'Bearer {key}',
@@ -176,6 +188,16 @@ def thread_text(w, limit=3500):
     return '\n'.join(keep)[-limit:]
 
 
+SECRET = re.compile(
+    r'(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}'
+    r'|Bearer\s+\S+|(?i:(?:password|passwd|token|secret|api[_-]?key)\s*[=:]\s*)\S+'
+    r'|\b[0-9a-fA-F]{32,}\b|\b[A-Za-z0-9+/]{40,}={0,2})')
+
+
+def redact(text):
+    return SECRET.sub('[redacted]', text)
+
+
 def llm_name(w):
     """Ask luna for a short name for this thread."""
     import urllib.request
@@ -187,16 +209,16 @@ def llm_name(w):
         "If the current title already has a fitting tag, reuse it.\n"
         'Reply only JSON: {"name":"..."}\n\n'
         f"Current title: {clean(w.get('title'))}\n"
-        f"Last thing the user asked: {' '.join(str(w.get('latest_submitted_message') or '').split())[:300]}\n"
-        f"End of the conversation:\n{thread_text(w)}")
-    key = re.search(r'api-keys:\s*\n\s*-\s*["\']?([^"\'\n]+)', PROXY_CONFIG.read_text()).group(1)
+        f"Last thing the user asked: {redact(' '.join(str(w.get('latest_submitted_message') or '').split())[:300])}\n"
+        + (f"End of the conversation:\n{redact(thread_text(w))}" if w.get('latest_submitted_message') else ''))
+    key = proxy_key()
     body = json.dumps({'model': LLM_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
                        'response_format': {'type': 'json_object'}, **LLM_EXTRA}).encode()
     req = urllib.request.Request(PROXY, body, {'Authorization': f'Bearer {key}',
                                                'Content-Type': 'application/json'})
     with urllib.request.urlopen(req, timeout=12) as resp:
         name = json.loads(json.load(resp)['choices'][0]['message']['content']).get('name')
-    name = ' '.join(str(name or '').split())[:40]
+    name = ' '.join(str(name or '').split())[:40].lstrip('-').strip()
     if not name:
         raise Stop('AI 沒有給出名稱。')
     return name
@@ -268,13 +290,15 @@ def write_json(path, data):
 
 
 def safe_layout(before=None, want=None, wait=1.5):
-    """The layout after a change. cmux applies socket mutations asynchronously, so
-    `workspace list` can still show the old state for a moment: poll until it
-    differs from `before` (or its order equals `want`), at most `wait` seconds."""
-    # cmux also normalizes order (a group's anchor first, members contiguous), so
-    # `want` may never match exactly: changed and stable for two reads also counts.
+    """The layout after a change, once cmux has settled.
+
+    `workspace list` answers from a mirrored snapshot that lags socket mutations,
+    while `workspace-group list` is live, so a read right after a change can mix new
+    groups with the old order. Accept a read only when the order equals `want`, or
+    when it differs from `before` and three reads in a row agree (cmux also
+    normalizes order itself, so `want` may never match exactly)."""
     deadline = time.monotonic() + wait
-    prev = None
+    seen = []
     while True:
         try:
             now = layout(*snapshot())
@@ -282,11 +306,11 @@ def safe_layout(before=None, want=None, wait=1.5):
             return None
         if want is not None and now['order'] == want:
             return now
-        if (before is None or now != before) and now == prev:
+        seen = (seen + [now])[-3:]
+        if len(seen) == 3 and seen[0] == seen[1] == seen[2] and (before is None or now != before):
             return now
         if time.monotonic() >= deadline:
             return now
-        prev = now
         time.sleep(0.08)
 
 
@@ -295,10 +319,59 @@ def notify(msg):
                     'display notification (item 1 of argv) with title "cmux"', '-e', 'end run', msg])
 
 
+def detach(ref, groups):
+    """Take a workspace out of its group without dissolving the group.
+
+    cmux dissolves the whole group when its anchor is removed, and refuses to add
+    another group's anchor elsewhere, so hand the anchor to the next member first."""
+    for g in groups:
+        members = g.get('member_workspace_refs') or []
+        if ref not in members:
+            continue
+        others = [m for m in members if m != ref]
+        if g.get('anchor_workspace_ref') == ref and others:
+            cmux('workspace-group', 'set-anchor', '--group', g['ref'], '--workspace', others[0], parse=False)
+        cmux('workspace-group', 'remove', '--workspace', ref, parse=False)
+        return
+
+
+def sorted_order(ws, groups):
+    """Title order that cmux will accept: pinned groups, then groups by name, each
+    with its anchor first (cmux enforces it) and the rest by title, then ungrouped
+    workspaces (pinned ones first) by title."""
+    key = lambda w: clean(w.get('title')).casefold()
+    by_ref = {w['ref']: w for w in ws}
+    blocks = []
+    for g in groups:
+        members = [by_ref[m] for m in g.get('member_workspace_refs') or [] if m in by_ref]
+        if not members:
+            continue
+        anchor = g.get('anchor_workspace_ref')
+        head = [w for w in members if w['ref'] == anchor]
+        tail = sorted((w for w in members if w['ref'] != anchor), key=key)
+        blocks.append(((not g.get('is_pinned'), (g.get('name') or '').casefold()), head + tail))
+    order = []
+    for _, members in sorted(blocks, key=lambda b: b[0]):
+        order += [w['ref'] for w in members]
+    loose = [w for w in ws if not w['group']]
+    order += [w['ref'] for w in sorted(loose, key=lambda w: (not w.get('pinned'), key(w)))]
+    return order
+
+
+def record(history, hist_file, rec, before):
+    """Append what really happened (even after a partial failure) for undo."""
+    after = safe_layout(before, want=rec.pop('want', None))
+    if after is not None and after != before:
+        rec['after'] = after
+        history.append(rec)
+        write_json(hist_file, history[-12:])
+    return after
+
+
 def run(action, apply, started=None):
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     hist_file = STATE / 'history.json'
-    history = load_history(hist_file)
+    history = [r for r in load_history(hist_file) if r.get('action') != 'rename']
     ws, groups = snapshot()
     before = layout(ws, groups)
     last = history[-1] if history else None
@@ -315,25 +388,39 @@ def run(action, apply, started=None):
         if not history:
             raise Stop('沒有上一筆 cmux 整理紀錄。')
         rec = history[-1]
+        if 'after' not in rec:
+            raise Stop('上一筆整理紀錄不完整，無法還原。')
         if rec['after'] != before:
             raise Stop('側欄在整理後有變動（新增、關閉或搬動），為避免弄亂，未還原。')
         if not apply:
             return '預覽：還原上次整理'
-        old = {g['ref']: g for g in group_info(groups)}
+        live = {g['ref'] for g in groups}
+        ok = False
         try:
-            for g in rec.get('created', []):  # groups the last run made
-                if g in old:
+            # Groups the run made: everything in after.groups that before.groups lacked
+            # (also catches one whose create timed out on our side but happened in cmux).
+            made = {g for g, _ in rec['after']['groups']} - {g for g, _ in rec['before']['groups']}
+            for g in list(made):
+                if g in live:
                     cmux('workspace-group', 'ungroup', g, parse=False)
-            for ref in rec.get('added', []):  # workspaces it put into existing groups
-                cmux('workspace-group', 'remove', '--workspace', ref, parse=False)
-            for g in rec.get('dissolved', []):  # groups an ungroup removed
-                recreate(g)
+            for ref in list(rec.get('added', [])):  # workspaces it put into existing groups
+                detach(ref, snapshot()[1])
+                rec['added'].remove(ref)
+            remaining = list(rec.get('dissolved', []))
+            for g in remaining:  # groups an ungroup removed
+                if g['ref'] not in live:  # skip ones a partial ungroup left in place
+                    recreate(g)
+                rec['dissolved'].remove(g)
             cmux('reorder-workspaces', '--order', ','.join(rec['before']['order']), parse=False)
+            ok = True
         finally:
             after = safe_layout(before, want=rec['before']['order'])
-            if after is not None and after != before:
-                history.pop()  # something was restored; a partial result is not re-undoable
-                write_json(hist_file, history[-12:])
+            if ok:
+                history.pop()
+            elif after is not None:
+                rec['after'] = after  # partly restored: Caps+Shift+U continues from here
+                rec['at'] = 0
+            write_json(hist_file, history[-12:])
         return '已還原上次的 cmux 整理'
 
     if action == 'ai':
@@ -353,7 +440,7 @@ def run(action, apply, started=None):
             return '預覽：\n' + '\n'.join(plan)
         if layout(*snapshot()) != before:
             raise Stop('側欄剛有變動，請重試。')
-        rec = {'action': 'ai', 'before': before, 'at': time.time(), 'created': [], 'added': []}
+        rec = {'action': 'ai', 'before': before, 'at': time.time(), 'added': []}
         try:
             for gref, refs in adds:
                 for ref in refs:
@@ -361,15 +448,9 @@ def run(action, apply, started=None):
                     rec['added'].append(ref)
             for g in new:
                 out = cmux('workspace-group', 'create', '--name', g['name'], '--from', ','.join(g['refs']), '--json')
-                gref = out['group']['ref']
-                rec['created'].append(gref)
-                cmux('workspace-group', 'set-icon', gref, '--symbol', g['icon'], parse=False)
+                cmux('workspace-group', 'set-icon', out['group']['ref'], '--symbol', g['icon'], parse=False)
         finally:
-            after = safe_layout(before)
-            if after is not None and after != before:
-                rec['after'] = after
-                history.append(rec)
-                write_json(hist_file, history[-12:])
+            record(history, hist_file, rec, before)
         added = sum(len(r) for _, r in adds)
         parts = ([f'新建 {len(new)} 組'] if new else []) + ([f'{added} 個放進現有分組'] if added else [])
         return 'AI 分組：' + '，'.join(parts) + '（再按一次還原）'
@@ -380,61 +461,47 @@ def run(action, apply, started=None):
             return '沒有分組'
         if not apply:
             return f'預覽：解散 {len(info)} 個分組'
-        rec = {'action': 'ungroup', 'before': before, 'at': time.time(), 'dissolved': info}
+        rec = {'action': 'ungroup', 'before': before, 'at': time.time(), 'dissolved': []}
         try:
             for g in info:
                 cmux('workspace-group', 'ungroup', g['ref'], parse=False)
+                rec['dissolved'].append(g)  # only groups that really went away
         finally:
-            after = safe_layout(before)
-            if after is not None and after != before:
-                rec['after'] = after
-                history.append(rec)
-                write_json(hist_file, history[-12:])
-        return f'解散 {len(info)} 個分組（再按一次還原）'
+            record(history, hist_file, rec, before)
+        return f'解散 {len(rec["dissolved"])} 個分組（再按一次還原）'
 
     if action == 'sort':
-        key = lambda w: clean(w.get('title')).casefold()
-        names = {g['ref']: (g.get('name') or '').casefold() for g in groups}
-        pinned = [w for w in ws if w.get('pinned')]
-        rest = [w for w in ws if not w.get('pinned')]
-        blocks = {}
-        for w in rest:
-            if w['group']:
-                blocks.setdefault(w['group'], []).append(w)
-        order = [w['ref'] for w in pinned]
-        for gref in sorted(blocks, key=lambda g: names.get(g, '')):
-            order += [w['ref'] for w in sorted(blocks[gref], key=key)]
-        order += [w['ref'] for w in sorted((w for w in rest if not w['group']), key=key)]
+        order = sorted_order(ws, groups)
         if order == before['order']:
             return '已經排好了'
         if not apply:
-            return '預覽：' + ' / '.join(clean(next(w['title'] for w in ws if w['ref'] == r))[:20] for r in order)
-        rec = {'action': 'sort', 'before': before, 'at': time.time()}
+            title = {w['ref']: clean(w.get('title'))[:20] for w in ws}
+            return '預覽：' + ' / '.join(title[r] for r in order)
+        rec = {'action': 'sort', 'before': before, 'at': time.time(), 'want': order}
         try:
             cmux('reorder-workspaces', '--order', ','.join(order), parse=False)
         finally:
-            after = safe_layout(before, want=order)
-            if after is not None and after != before:
-                rec['after'] = after
-                history.append(rec)
-                write_json(hist_file, history[-12:])
+            record(history, hist_file, rec, before)
         return '依標題排序（再按一次還原）'
 
     if action == 'rename':
         cur = next((w for w in ws if w.get('selected')), None)
         if not cur:
             raise Stop('找不到目前的 workspace。')
+        # Names live in their own file so they never block the layout undo (and vice versa).
+        name_file = STATE / 'rename.json'
+        names = load_history(name_file)
+        prev = next((r for r in reversed(names) if r.get('ref') == cur['ref']), None)
         # Same key again within 60 s on the same, untouched workspace = put the old name back.
-        if (apply and last and last.get('action') == 'rename' and last.get('ref') == cur['ref']
-                and cur.get('custom_title') == last.get('name')
-                and time.time() - last.get('at', 0) < TOGGLE_SECONDS):
-            if last.get('old'):
+        if (apply and prev and cur.get('custom_title') == prev.get('name')
+                and time.time() - prev.get('at', 0) < TOGGLE_SECONDS):
+            if prev.get('old'):
                 cmux('workspace-action', '--action', 'rename', '--workspace', cur['ref'],
-                     '--title', last['old'], parse=False)
+                     '--title', prev['old'], parse=False)
             else:
                 cmux('workspace-action', '--action', 'clear-name', '--workspace', cur['ref'], parse=False)
-            history.pop()
-            write_json(hist_file, history[-12:])
+            names.remove(prev)
+            write_json(name_file, names[-12:])
             return '已還原原本的名稱'
         if apply and started:
             started('AI 命名中…')
@@ -442,9 +509,9 @@ def run(action, apply, started=None):
         if not apply:
             return f'預覽：{clean(cur.get("title"))} → {name}'
         cmux('workspace-action', '--action', 'rename', '--workspace', cur['ref'], '--title', name, parse=False)
-        history.append({'action': 'rename', 'ref': cur['ref'], 'name': name, 'at': time.time(),
-                        'old': cur.get('custom_title') if cur.get('has_custom_title') else None})
-        write_json(hist_file, history[-12:])
+        names.append({'ref': cur['ref'], 'name': name, 'at': time.time(),
+                      'old': cur.get('custom_title') if cur.get('has_custom_title') else None})
+        write_json(name_file, names[-12:])
         return f'改名：{name}（再按一次還原）'
 
     if action == 'close-empty':
@@ -464,63 +531,88 @@ def run(action, apply, started=None):
                 pass
         skipped = len(empty) - closed
         return f'關閉 {closed} 個空的 workspace' + (f'（{skipped} 個有程式在跑，略過）' if skipped else '')
-
-    if action == 'move':
-        return move_selected(ws, groups, apply)
     raise Stop('不支援的指令')
+
+
+def osa(script, args, timeout=60):
+    """Run an AppleScript dialog in front of everything; '' when cancelled or timed out."""
+    try:
+        out = subprocess.run(['/usr/bin/osascript', '-e', script, *args], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return ''
+    if out.returncode:
+        err = out.stderr.decode()
+        if '-128' in err:  # user cancelled
+            return ''
+        raise Stop(f'無法顯示選單：{err.strip()[:120]}')
+    return out.stdout.decode().strip()
 
 
 def choose(items, prompt):
     """Native list picker; returns the chosen string or None if cancelled."""
     script = ('on run argv\n'
+              'tell me to activate\n'
               'set picked to choose from list (items 2 thru -1 of argv) with prompt (item 1 of argv) '
               'with title "cmux"\n'
               'if picked is false then return ""\n'
               'return item 1 of picked\nend run')
-    out = subprocess.run(['/usr/bin/osascript', '-e', script, prompt, *items], capture_output=True)
-    return out.stdout.decode().strip() or None
+    return osa(script, [prompt, *items]) or None
 
 
 def ask(prompt, default=''):
     script = ('on run argv\n'
-              'try\n'
+              'tell me to activate\n'
               'set r to display dialog (item 1 of argv) default answer (item 2 of argv) with title "cmux"\n'
-              'return text returned of r\n'
-              'on error\nreturn ""\nend try\nend run')
-    out = subprocess.run(['/usr/bin/osascript', '-e', script, prompt, default], capture_output=True)
-    return out.stdout.decode().strip()
+              'return text returned of r\nend run')
+    return osa(script, [prompt, default])
 
 
-def move_selected(ws, groups, apply):
+def move_pick():
+    """Ask where the selected workspace goes. Runs WITHOUT the lock (a dialog can
+    stay open for a while); returns (workspace ref, choice) for move_apply()."""
+    ws, groups = snapshot()
     cur = next((w for w in ws if w.get('selected')), None)
     if not cur:
         raise Stop('找不到目前的 workspace。')
     named = [g for g in groups if g.get('member_workspace_refs')]
-    labels = [f'{g.get("name") or "(未命名)"}  ·  {len(g["member_workspace_refs"])} 個' for g in named]
+    labels = [f'{i}. {g.get("name") or "(未命名)"}  ·  {len(g["member_workspace_refs"])} 個'
+              for i, g in enumerate(named, 1)]
     extra = ['＋ 新分組…'] + (['－ 移出分組'] if cur['group'] else [])
-    if not apply:
-        return '預覽：' + ' / '.join(labels + extra)
     pick = choose(labels + extra, f'把「{clean(cur.get("title"))[:40]}」放到：')
     if not pick:
-        return ''
+        return None
     if pick == '－ 移出分組':
-        cmux('workspace-group', 'remove', '--workspace', cur['ref'], parse=False)
-        return '已移出分組'
+        return cur['ref'], ('remove', None)
     if pick == '＋ 新分組…':
         name = ask('新分組名稱：')
-        if not name:
-            return ''
+        return (cur['ref'], ('new', name)) if name else None
+    return cur['ref'], ('group', named[int(pick.split('.', 1)[0]) - 1]['ref'])
+
+
+def move_apply(ref, choice):
+    ws, groups = snapshot()  # fresh: things may have changed while the picker was open
+    cur = next((w for w in ws if w['ref'] == ref), None)
+    if not cur:
+        raise Stop('那個 workspace 已經不在了。')
+    kind, value = choice
+    if kind == 'remove':
         if cur['group']:
-            cmux('workspace-group', 'remove', '--workspace', cur['ref'], parse=False)
-        cmux('workspace-group', 'create', '--name', name, '--from', cur['ref'], '--json')
-        return f'已建立「{name}」'
-    g = named[labels.index(pick)]
-    if cur['group'] == g['ref']:
+            detach(ref, groups)
+        return '已移出分組'
+    if kind == 'new':
+        if cur['group']:
+            detach(ref, groups)
+        cmux('workspace-group', 'create', '--name', value, '--from', ref, '--json')
+        return f'已建立「{value}」'
+    target = next((g for g in groups if g['ref'] == value), None)
+    if not target:
+        raise Stop('那個分組已經不在了。')
+    if cur['group'] == value:
         return '已經在這個分組裡'
     if cur['group']:
-        cmux('workspace-group', 'remove', '--workspace', cur['ref'], parse=False)
-    cmux('workspace-group', 'add', '--group', g['ref'], '--workspace', cur['ref'], parse=False)
-    return f'已放進「{g.get("name")}」'
+        detach(ref, groups)
+    cmux('workspace-group', 'add', '--group', value, '--workspace', ref, parse=False)
+    return f'已放進「{target.get("name")}」'
 
 
 def main():
@@ -538,9 +630,16 @@ def main():
                               'display notification (item 1 of argv) with title "cmux"', '-e', 'end run', text])
     try:
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if args.action == 'move':
+            picked = move_pick() if args.apply else None
+            if not args.apply:
+                raise Stop('move 需要 --apply（會跳出選單）')
         with (STATE / 'lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            msg = run(args.action, args.apply, started)
+            if args.action == 'move':
+                msg = move_apply(*picked) if picked else ''
+            else:
+                msg = run(args.action, args.apply, started)
     except BlockingIOError:
         msg, rc = '上一個整理還在進行，請稍候再按。', 1
     except Stop as exc:
