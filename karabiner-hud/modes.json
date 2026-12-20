@@ -97,6 +97,22 @@
                     [
                         "[ / ]",
                         "workspace"
+                    ],
+                    [
+                        "R / ⇧R",
+                        "rename tab / workspace"
+                    ],
+                    [
+                        "M",
+                        "move to group"
+                    ],
+                    [
+                        "A",
+                        "AI groups"
+                    ],
+                    [
+                        "U / ⇧U",
+                        "ungroup all / undo"
                     ]
                 ]
             },
@@ -113,6 +129,22 @@
                     [
                         "[ / ]",
                         "workspace"
+                    ],
+                    [
+                        "R / ⇧R",
+                        "rename tab / workspace"
+                    ],
+                    [
+                        "M",
+                        "move to group"
+                    ],
+                    [
+                        "A",
+                        "AI groups"
+                    ],
+                    [
+                        "U / ⇧U",
+                        "ungroup all / undo"
                     ]
                 ]
             },
@@ -185,6 +217,22 @@
                     [
                         "[ / ]",
                         "workspace"
+                    ],
+                    [
+                        "R / ⇧R",
+                        "rename tab / workspace"
+                    ],
+                    [
+                        "M",
+                        "move to group"
+                    ],
+                    [
+                        "A",
+                        "AI groups"
+                    ],
+                    [
+                        "U / ⇧U",
+                        "ungroup all / undo"
                     ]
                 ]
             },

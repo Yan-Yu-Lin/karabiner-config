@@ -38,6 +38,8 @@
                 :arc       ["^company\\.thebrowser\\.Browser$"]
                 :ardia     ["^com\\.ardia\\.browser$"]
                 :rex       ["^com\\.superlogical\\.rex$"]
+                ;; cmux only (all builds), without Rex: for the workspace-organizing keys
+                :cmuxapp   ["^com\\.cmuxterm\\.app$" "^com\\.cmuxterm\\.app\\.smooth[a-z]*$"]
                 :raycast   ["^com\\.raycast\\.macos$"]
                 :ghostty   ["^com\\.mitchellh\\.ghostty$"]
                 ;; Also matches any cmux Smooth fork build: .smooth, .smoothnext, ...
@@ -385,7 +387,18 @@
                  [:x [:tmux "kill-pane"] [:ghostty ["caps-mode" 1]]]]}
 
         ;; ===== Per-app: cmux =====
-        {:des "cmux - caps+hjkl pane focus, caps+[/] workspace switch"
+;; cmux: rename with cmux's own editors (Cmd+R tab, Cmd+Shift+R workspace) and organize
+        ;; workspaces into sidebar groups (scripts/cmux_tabs.py; Caps+A/U again within 60s = undo).
+        ;; Must come before the global Caps+R (key repeat) and Caps+M (menu bar) rules.
+        {:des "cmux - Caps+R rename, Caps+M move to group, Caps+A AI groups, Caps+U ungroup"
+         :rules [[:r :!Cr [:cmuxapp ["caps-mode" 1]]]
+                 [:!Sr :!CSr [:cmuxapp ["caps-mode" 1]]]
+                 [:m {:shell "echo 'cmux-move' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]
+                 [:a {:shell "echo 'cmux-ai' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]
+                 [:!Su {:shell "echo 'cmux-undo' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]
+                 [:u {:shell "echo 'cmux-ungroup' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]]}
+
+                {:des "cmux - caps+hjkl pane focus, caps+[/] workspace switch"
          :rules [;; Caps+HJKL = Focus Pane (sends Cmd+Opt+arrow)
                  [:h :!COleft_arrow  [:cmux ["caps-mode" 1]]]
                  [:j :!COdown_arrow  [:cmux ["caps-mode" 1]]]
