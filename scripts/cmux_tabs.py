@@ -233,16 +233,21 @@ def empty_workspaces():
     Anything else keeps the workspace: an agent or any other program under the
     shell, a browser or other non-terminal surface, a pinned workspace.
     """
+    cmux('workspace-group', 'list', '--json')  # refreshes cmux's mirrored snapshot
+    current = cmux('workspace', 'list', '--json')['workspaces']  # this window only
+    keep = {w['ref'] for w in current if w.get('pinned') or w.get('selected')}  # never the one you're on
+    mine = {w['ref'] for w in current}
     top = cmux('top', '--processes', '--json')
-    pinned = {w['ref'] for w in cmux('workspace', 'list', '--json')['workspaces'] if w.get('pinned')}
     out = []
     for win in top.get('windows', []):
         for w in win.get('workspaces', []):
-            if w['ref'] in pinned:
+            if w['ref'] not in mine or w['ref'] in keep:
                 continue
             surfaces = [s for p in w.get('panes', []) for s in p.get('surfaces', [])]
             def idle(s):
                 if s.get('browser_web_content_pid') or s.get('type', 'terminal') != 'terminal':
+                    return False
+                if s.get('unattributed_tty_process_pids'):  # processes cmux couldn't place
                     return False
                 procs = s.get('processes') or []
                 return all(str(p.get('name', '')).lower() in SHELLS and not p.get('children') for p in procs)
@@ -348,13 +353,16 @@ def sorted_order(ws, groups):
             continue
         anchor = g.get('anchor_workspace_ref')
         head = [w for w in members if w['ref'] == anchor]
-        tail = sorted((w for w in members if w['ref'] != anchor), key=key)
-        blocks.append(((not g.get('is_pinned'), (g.get('name') or '').casefold()), head + tail))
+        tail = sorted((w for w in members if w['ref'] != anchor), key=lambda w: (not w.get('pinned'), key(w)))
+        blocks.append((bool(g.get('is_pinned')), (g.get('name') or '').casefold(), head + tail))
+    # cmux puts every pinned top-level row (pinned groups and pinned loose workspaces)
+    # before the unpinned ones, and pinned members first inside a group.
+    loose = sorted((w for w in ws if not w['group']), key=key)
     order = []
-    for _, members in sorted(blocks, key=lambda b: b[0]):
-        order += [w['ref'] for w in members]
-    loose = [w for w in ws if not w['group']]
-    order += [w['ref'] for w in sorted(loose, key=lambda w: (not w.get('pinned'), key(w)))]
+    for pinned in (True, False):
+        for _, _, members in sorted((b for b in blocks if b[0] == pinned), key=lambda b: b[1]):
+            order += [w['ref'] for w in members]
+        order += [w['ref'] for w in loose if bool(w.get('pinned')) == pinned]
     return order
 
 
@@ -363,6 +371,10 @@ def record(history, hist_file, rec, before):
     after = safe_layout(before, want=rec.pop('want', None))
     if after is not None and after != before:
         rec['after'] = after
+        if rec['action'] == 'ai':
+            # Groups this run made (also one whose create timed out on our side but
+            # happened in cmux). Fixed now: a partly failed undo rewrites 'after'.
+            rec['created'] = sorted({g for g, _ in after['groups']} - {g for g, _ in before['groups']})
         history.append(rec)
         write_json(hist_file, history[-12:])
     return after
@@ -397,12 +409,10 @@ def run(action, apply, started=None):
         live = {g['ref'] for g in groups}
         ok = False
         try:
-            # Groups the run made: everything in after.groups that before.groups lacked
-            # (also catches one whose create timed out on our side but happened in cmux).
-            made = {g for g, _ in rec['after']['groups']} - {g for g, _ in rec['before']['groups']}
-            for g in list(made):
+            for g in list(rec.get('created', [])):  # groups the AI run made
                 if g in live:
                     cmux('workspace-group', 'ungroup', g, parse=False)
+                rec['created'].remove(g)
             for ref in list(rec.get('added', [])):  # workspaces it put into existing groups
                 detach(ref, snapshot()[1])
                 rec['added'].remove(ref)
@@ -450,7 +460,9 @@ def run(action, apply, started=None):
                 out = cmux('workspace-group', 'create', '--name', g['name'], '--from', ','.join(g['refs']), '--json')
                 cmux('workspace-group', 'set-icon', out['group']['ref'], '--symbol', g['icon'], parse=False)
         finally:
-            record(history, hist_file, rec, before)
+            after = record(history, hist_file, rec, before)
+        if after == before:
+            return 'AI 分組：沒有變更'
         added = sum(len(r) for _, r in adds)
         parts = ([f'新建 {len(new)} 組'] if new else []) + ([f'{added} 個放進現有分組'] if added else [])
         return 'AI 分組：' + '，'.join(parts) + '（再按一次還原）'
@@ -467,7 +479,9 @@ def run(action, apply, started=None):
                 cmux('workspace-group', 'ungroup', g['ref'], parse=False)
                 rec['dissolved'].append(g)  # only groups that really went away
         finally:
-            record(history, hist_file, rec, before)
+            after = record(history, hist_file, rec, before)
+        if after == before:
+            return '沒有變更'
         return f'解散 {len(rec["dissolved"])} 個分組（再按一次還原）'
 
     if action == 'sort':
@@ -481,7 +495,9 @@ def run(action, apply, started=None):
         try:
             cmux('reorder-workspaces', '--order', ','.join(order), parse=False)
         finally:
-            record(history, hist_file, rec, before)
+            after = record(history, hist_file, rec, before)
+        if after == before:
+            return '已經排好了'
         return '依標題排序（再按一次還原）'
 
     if action == 'rename':
