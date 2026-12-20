@@ -18,6 +18,7 @@
   "cmux-ai": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py ai --apply --notify"},
   "cmux-sort": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py sort --apply --notify"},
   "cmux-rename": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py rename --apply --notify"},
+  "cmux-close-empty": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py close-empty --apply --notify"},
   "cmux-ungroup": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py ungroup --apply --notify"},
   "cmux-undo": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py undo --apply --notify"},
   "cmux-move": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py move --apply --notify"},

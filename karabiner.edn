@@ -390,11 +390,12 @@
 ;; cmux: AI-name the current workspace from its thread (Caps+R), and organize workspaces
         ;; into sidebar groups (scripts/cmux_tabs.py; Caps+R/A/S/U again within 60s = undo).
         ;; Must come before the global Caps+R (key repeat) and Caps+M (menu bar) rules.
-        {:des "cmux - Caps+R AI rename, Caps+M move to group, Caps+A AI groups, Caps+S sort, Caps+U ungroup"
+        {:des "cmux - Caps+R AI rename, Caps+M move to group, Caps+A AI groups, Caps+S sort, Caps+X close empty, Caps+U ungroup"
          :rules [[:r {:shell "echo 'cmux-rename' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]
                  [:m {:shell "echo 'cmux-move' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]
                  [:a {:shell "echo 'cmux-ai' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]
                  [:s {:shell "echo 'cmux-sort' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]
+                 [:x {:shell "echo 'cmux-close-empty' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]
                  [:!Su {:shell "echo 'cmux-undo' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]
                  [:u {:shell "echo 'cmux-ungroup' > /tmp/karabiner-scripts.fifo &" :repeat false} [:cmuxapp ["caps-mode" 1]]]]}
 

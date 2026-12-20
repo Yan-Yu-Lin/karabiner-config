@@ -13,6 +13,7 @@ model maps over directly: a workspace is a "tab", a workspace group is a
   cmux_tabs.py undo      restore the state before the last ai/ungroup
   cmux_tabs.py move      move the selected workspace into a group you pick
   cmux_tabs.py rename    AI-name the selected workspace from what its thread is about
+  cmux_tabs.py close-empty  close workspaces whose terminals only hold an idle shell
   cmux_tabs.py dump      print what the LLM would see
 
 Same key again within 60 s, with nothing changed since = undo (as in Ardia).
@@ -199,6 +200,33 @@ def llm_name(w):
     if not name:
         raise Stop('AI 沒有給出名稱。')
     return name
+
+
+SHELLS = {'fish', 'zsh', 'bash', 'sh', 'login', '-fish', '-zsh', '-bash'}
+
+
+def empty_workspaces():
+    """Refs of workspaces where every terminal is just an idle shell (or never started).
+
+    Anything else keeps the workspace: an agent or any other program under the
+    shell, a browser or other non-terminal surface, a pinned workspace.
+    """
+    top = cmux('top', '--processes', '--json')
+    pinned = {w['ref'] for w in cmux('workspace', 'list', '--json')['workspaces'] if w.get('pinned')}
+    out = []
+    for win in top.get('windows', []):
+        for w in win.get('workspaces', []):
+            if w['ref'] in pinned:
+                continue
+            surfaces = [s for p in w.get('panes', []) for s in p.get('surfaces', [])]
+            def idle(s):
+                if s.get('browser_web_content_pid') or s.get('type', 'terminal') != 'terminal':
+                    return False
+                procs = s.get('processes') or []
+                return all(str(p.get('name', '')).lower() in SHELLS and not p.get('children') for p in procs)
+            if surfaces and all(idle(s) for s in surfaces):
+                out.append((w['ref'], w.get('title') or ''))
+    return out
 
 
 def group_info(groups):
@@ -419,6 +447,24 @@ def run(action, apply, started=None):
         write_json(hist_file, history[-12:])
         return f'改名：{name}（再按一次還原）'
 
+    if action == 'close-empty':
+        empty = empty_workspaces()
+        if not empty:
+            return '沒有空的 workspace'
+        if not apply:
+            return '預覽：會關閉 ' + '、'.join(clean(t)[:20] or r for r, t in empty)
+        closed = 0
+        for ref, _ in empty:
+            try:
+                # No --force: cmux itself refuses to close a workspace with a running
+                # process, so anything that started since the check survives.
+                cmux('workspace', 'close', ref, parse=False)
+                closed += 1
+            except Stop:
+                pass
+        skipped = len(empty) - closed
+        return f'關閉 {closed} 個空的 workspace' + (f'（{skipped} 個有程式在跑，略過）' if skipped else '')
+
     if action == 'move':
         return move_selected(ws, groups, apply)
     raise Stop('不支援的指令')
@@ -479,7 +525,7 @@ def move_selected(ws, groups, apply):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['ai', 'sort', 'ungroup', 'undo', 'move', 'rename', 'dump'])
+    parser.add_argument('action', choices=['ai', 'sort', 'ungroup', 'undo', 'move', 'rename', 'close-empty', 'dump'])
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--notify', action='store_true')
     args = parser.parse_args()

@@ -115,6 +115,10 @@
                         "sort by title"
                     ],
                     [
+                        "X",
+                        "close empty"
+                    ],
+                    [
                         "U / ⇧U",
                         "ungroup all / undo"
                     ]
@@ -149,6 +153,10 @@
                     [
                         "S",
                         "sort by title"
+                    ],
+                    [
+                        "X",
+                        "close empty"
                     ],
                     [
                         "U / ⇧U",
@@ -241,6 +249,10 @@
                     [
                         "S",
                         "sort by title"
+                    ],
+                    [
+                        "X",
+                        "close empty"
                     ],
                     [
                         "U / ⇧U",
