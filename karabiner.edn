@@ -100,10 +100,13 @@
         ;; ===== ArthurZhuyin: Cmd+Space toggles 注音/英文 inside our own IME (2026-11-05) =====
         ;; Arc/Chromium/Electron eat Cmd+Space before the IME sees it, so Karabiner
         ;; swallows the key and tells the IME directly via a Darwin notification.
-        ;; Only while ArthurZhuyin is the selected input source.
+        ;; Toggles while ArthurZhuyin is selected; from any other source it selects ArthurZhuyin.
         ;; Source: ~/20-29-Development/26-experiments/apple-zhuyin-engine
         {:des "ArthurZhuyin - Cmd+Space toggles Zhuyin/English"
-         :rules [[:!Cspacebar "/usr/bin/notifyutil -p dev.arthurlin.ArthurZhuyin.toggle" [:arthurzhuyin]]]}
+         :rules [[:!Cspacebar "/usr/bin/notifyutil -p dev.arthurlin.ArthurZhuyin.toggle" [:arthurzhuyin]]
+                 ;; Any other source (ABC, Apple Zhuyin): go back to ArthurZhuyin (2026-12-24).
+                 ;; Must stay after the rule above; first match wins.
+                 [:!Cspacebar "$HOME/.local/bin/arthurzhuyin-guard select"]]}
 
         ;; ===== Fix: Zhuyin eats Ctrl+number — re-send to bypass input method =====
         {:des "Zhuyin - pass through Ctrl+numbers"
