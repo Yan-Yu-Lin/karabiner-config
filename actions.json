@@ -17,6 +17,7 @@
   "rex-ai": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/rex_sessions.py ai --apply --rename --tabs --notify"},
   "cmux-ai": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py ai --apply --notify"},
   "cmux-sort": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py sort --apply --notify"},
+  "cmux-recent": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py recent --apply --notify"},
   "cmux-rename": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py rename --apply --notify"},
   "cmux-close-empty": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py close-empty --apply --notify"},
   "cmux-ungroup": {"shell": "/usr/bin/python3 /Users/linyanyu/karabiner-config/scripts/cmux_tabs.py ungroup --apply --notify"},

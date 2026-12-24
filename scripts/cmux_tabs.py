@@ -9,8 +9,10 @@ model maps over directly: a workspace is a "tab", a workspace group is a
                          the local CLIProxyAPI); joins existing groups first
   cmux_tabs.py sort      order by title (project prefix): pinned first, then each group
                          (groups by name, members by title), then loose workspaces
+  cmux_tabs.py recent    order by when you last sent a message, newest first (a group
+                         sits where its newest member would, and stays together)
   cmux_tabs.py ungroup   dissolve every group (members stay); undoable
-  cmux_tabs.py undo      restore the state before the last ai/ungroup
+  cmux_tabs.py undo      restore the state before the last ai/sort/recent/ungroup
   cmux_tabs.py move      move the selected workspace into a group you pick
   cmux_tabs.py rename    AI-name the selected workspace from what its thread is about
   cmux_tabs.py close-empty  close workspaces whose terminals only hold an idle shell
@@ -366,6 +368,32 @@ def sorted_order(ws, groups):
     return order
 
 
+def recent_order(ws, groups):
+    """(order, anchors): newest `latest_submitted_at` first. Groups stay together and
+    rank by their newest member, mixed with the loose workspaces; pinned rows stay on
+    top. `anchors` lists (group, new anchor, old anchor) hand-overs, needed because
+    cmux always shows a group's anchor first. Never-messaged ones keep their order last."""
+    at = lambda w: w.get('latest_submitted_at') or ''  # ISO 8601 UTC, so text order = time order
+    newest = lambda items: sorted(sorted(items, key=at, reverse=True), key=lambda w: not w.get('pinned'))
+    by_ref = {w['ref']: w for w in ws}
+    pos = {w['ref']: i for i, w in enumerate(ws)}
+    anchors = []
+    rows = [(bool(w.get('pinned')), at(w), pos[w['ref']], [w['ref']]) for w in ws if not w['group']]
+    for g in groups:
+        members = newest(sorted((by_ref[m] for m in g.get('member_workspace_refs') or [] if m in by_ref),
+                                key=lambda w: pos[w['ref']]))
+        if not members:
+            continue
+        head, old = members[0]['ref'], g.get('anchor_workspace_ref')
+        if head != old:
+            anchors.append((g['ref'], head, old))
+        rows.append((bool(g.get('is_pinned')), max(at(w) for w in members),
+                     min(pos[w['ref']] for w in members), [w['ref'] for w in members]))
+    rows.sort(key=lambda r: r[2])
+    rows.sort(key=lambda r: (r[0], r[1]), reverse=True)  # stable: ties keep the current order
+    return [ref for r in rows for ref in r[3]], anchors
+
+
 def record(history, hist_file, rec, before):
     """Append what really happened (even after a partial failure) for undo."""
     after = safe_layout(before, want=rec.pop('want', None))
@@ -387,7 +415,7 @@ def run(action, apply, started=None):
     ws, groups = snapshot()
     before = layout(ws, groups)
     last = history[-1] if history else None
-    if (action in ('ai', 'ungroup', 'sort') and apply and last and last.get('action') == action
+    if (action in ('ai', 'ungroup', 'sort', 'recent') and apply and last and last.get('action') == action
             and last.get('after') == before and time.time() - last.get('at', 0) < TOGGLE_SECONDS):
         action = 'undo'
 
@@ -421,6 +449,8 @@ def run(action, apply, started=None):
                 if g['ref'] not in live:  # skip ones a partial ungroup left in place
                     recreate(g)
                 rec['dissolved'].remove(g)
+            for gref, old in rec.get('anchors', []):  # group heads a recency sort changed
+                cmux('workspace-group', 'set-anchor', '--group', gref, '--workspace', old, parse=False)
             cmux('reorder-workspaces', '--order', ','.join(rec['before']['order']), parse=False)
             ok = True
         finally:
@@ -499,6 +529,26 @@ def run(action, apply, started=None):
         if after == before:
             return '已經排好了'
         return '依標題排序（再按一次還原）'
+
+    if action == 'recent':
+        order, anchors = recent_order(ws, groups)
+        if order == before['order'] and not anchors:
+            return '已經照最近使用排好了'
+        if not apply:
+            title = {w['ref']: clean(w.get('title'))[:20] for w in ws}
+            return '預覽：' + ' / '.join(title[r] for r in order)
+        rec = {'action': 'recent', 'before': before, 'at': time.time(), 'want': order, 'anchors': []}
+        try:
+            for gref, new, old in anchors:
+                cmux('workspace-group', 'set-anchor', '--group', gref, '--workspace', new, parse=False)
+                if old:
+                    rec['anchors'].append([gref, old])
+            cmux('reorder-workspaces', '--order', ','.join(order), parse=False)
+        finally:
+            after = record(history, hist_file, rec, before)
+        if after == before:
+            return '已經照最近使用排好了'
+        return '依最近使用排序（再按一次還原）'
 
     if action == 'rename':
         cur = next((w for w in ws if w.get('selected')), None)
@@ -633,7 +683,7 @@ def move_apply(ref, choice):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('action', choices=['ai', 'sort', 'ungroup', 'undo', 'move', 'rename', 'close-empty', 'dump'])
+    parser.add_argument('action', choices=['ai', 'sort', 'recent', 'ungroup', 'undo', 'move', 'rename', 'close-empty', 'dump'])
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--notify', action='store_true')
     args = parser.parse_args()
